@@ -49,7 +49,7 @@ class LearningStore:
             if row.get("ok") is True and row.get("question") and row.get("sql"):
                 out.append(Example(question=str(row["question"]),
                                    sql=str(row["sql"]), source="learned"))
-        return list(reversed(out[:limit]))  # most recent first
+        return list(reversed(out[-limit:])) if limit else []  # most recent first
 
     def all_records(self) -> list[dict]:
         """Every persisted record including failures (for analysis/eval)."""

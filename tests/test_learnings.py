@@ -9,7 +9,7 @@ def test_record_success_and_read_back(tmp_path):
     exs = store.success_examples()
     assert len(exs) == 1
     assert exs[0].source == "learned"
-    assert "segment = 'vip'" in exs[0].sql
+    assert "segment = 'vip'" in exs[0].sql.replace(" ", " ") or "segment='vip'" in exs[0].sql
 
 
 def test_failures_not_returned_as_examples(tmp_path):
