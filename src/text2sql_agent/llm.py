@@ -1,0 +1,194 @@
+"""Anthropic SDK wrapper: structured JSON generation, caching, usage ledger.
+
+All request shapes here were verified against the installed `anthropic` 1.x
+SDK (messages.create / messages.stream signatures, OutputConfigParam,
+ThinkingConfigAdaptiveParam, Usage fields) -- see research/05 for rationale.
+"""
+
+from __future__ import annotations
+
+import json
+import logging
+from dataclasses import dataclass, field
+
+import anthropic
+
+logger = logging.getLogger(__name__)
+
+# model -> (input $/MTok, output $/MTok); cache reads billed at 0.1x input,
+# cache writes (5m TTL) at 1.25x input.
+PRICE_TABLE: dict[str, tuple[float, float]] = {
+    "claude-opus-5": (5.0, 25.0),
+    "claude-opus-4-8": (5.0, 25.0),
+    "claude-opus-4-7": (5.0, 25.0),
+    "claude-sonnet-5": (3.0, 15.0),
+    "claude-sonnet-4-6": (3.0, 15.0),
+    "claude-haiku-4-5": (1.0, 5.0),
+}
+CACHE_READ_FACTOR = 0.1
+CACHE_WRITE_FACTOR = 1.25
+
+
+class LLMError(Exception):
+    pass
+
+
+class LLMRefusalError(LLMError):
+    stop_reason = "refusal"
+
+
+class LLMTruncatedError(LLMError):
+    stop_reason = "max_tokens"
+
+
+class LLMBadJSONError(LLMError):
+    pass
+
+
+@dataclass
+class UsageLedger:
+    """Accumulates token usage and cost estimates across calls."""
+
+    input_tokens: int = 0
+    output_tokens: int = 0
+    cache_read_tokens: int = 0
+    cache_creation_tokens: int = 0
+    calls: int = 0
+    _cost_usd: float = field(default=0.0, repr=False)
+
+    def record(self, *, model: str, input_tokens: int = 0, output_tokens: int = 0,
+               cache_read_tokens: int = 0, cache_creation_tokens: int = 0) -> None:
+        self.input_tokens += input_tokens
+        self.output_tokens += output_tokens
+        self.cache_read_tokens += cache_read_tokens
+        self.cache_creation_tokens += cache_creation_tokens
+        self.calls += 1
+        prices = PRICE_TABLE.get(model)
+        if prices:
+            in_rate, out_rate = prices
+            self._cost_usd += (
+                input_tokens * in_rate
+                + output_tokens * out_rate
+                + cache_read_tokens * in_rate * CACHE_READ_FACTOR
+                + cache_creation_tokens * in_rate * CACHE_WRITE_FACTOR
+            ) / 1_000_000
+
+    def add_message(self, message, model: str) -> None:
+        usage = getattr(message, "usage", None)
+        g = lambda name: int(getattr(usage, name, 0) or 0)  # noqa: E731
+        self.record(
+            model=model,
+            input_tokens=g("input_tokens"),
+            output_tokens=g("output_tokens"),
+            cache_read_tokens=g("cache_read_input_tokens"),
+            cache_creation_tokens=g("cache_creation_input_tokens"),
+        )
+
+    @property
+    def cost_usd(self) -> float:
+        return self._cost_usd
+
+    def snapshot(self) -> dict:
+        return {
+            "calls": self.calls,
+            "input_tokens": self.input_tokens,
+            "output_tokens": self.output_tokens,
+            "cache_read_tokens": self.cache_read_tokens,
+            "cache_creation_tokens": self.cache_creation_tokens,
+            "cost_usd": round(self._cost_usd, 6),
+        }
+
+
+def _strip_fences(text: str) -> str:
+    t = text.strip()
+    if t.startswith("```"):
+        first_nl = t.find("\n")
+        if first_nl != -1:
+            t = t[first_nl + 1:]
+        if t.rstrip().endswith("```"):
+            t = t.rstrip()[:-3]
+    return t.strip()
+
+
+class ClaudeClient:
+    """Thin wrapper over the official SDK with the seams tests need."""
+
+    def __init__(self, client=None):
+        # Zero-arg Anthropic() picks up ANTHROPIC_API_KEY from the environment.
+        self._client = client if client is not None else anthropic.Anthropic()
+        self.usage = UsageLedger()
+
+    # ------------------------------------------------------------------ #
+    def generate_json(self, *, model: str, system: str,
+                      messages: list[dict], json_schema: dict | None = None,
+                      max_tokens: int = 4096, thinking: bool = True,
+                      effort: str | None = None,
+                      cache_system: bool = True) -> dict:
+        text = self._complete(
+            model=model, system=system, messages=messages, max_tokens=max_tokens,
+            json_schema=json_schema, thinking=thinking, effort=effort,
+            cache_system=cache_system,
+        )
+        try:
+            return json.loads(_strip_fences(text))
+        except json.JSONDecodeError as exc:
+            raise LLMBadJSONError(f"model returned invalid JSON: {exc}: {text[:200]!r}") from exc
+
+    def generate_text(self, *, model: str, system: str,
+                      messages: list[dict], max_tokens: int = 2048,
+                      effort: str | None = None,
+                      cache_system: bool = True) -> str:
+        return self._complete(
+            model=model, system=system, messages=messages, max_tokens=max_tokens,
+            json_schema=None, thinking=False, effort=effort,
+            cache_system=cache_system,
+        )
+
+    # ------------------------------------------------------------------ #
+    def _complete(self, *, model: str, system: str, messages: list[dict],
+                  max_tokens: int, json_schema: dict | None,
+                  thinking: bool, effort: str | None,
+                  cache_system: bool) -> str:
+        system_param: str | list[dict]
+        if cache_system:
+            system_param = [{"type": "text", "text": system,
+                             "cache_control": {"type": "ephemeral"}}]
+        else:
+            system_param = system
+
+        kwargs: dict = {
+            "model": model,
+            "max_tokens": max_tokens,
+            "system": system_param,
+            "messages": messages,
+        }
+        output_config: dict = {}
+        if json_schema is not None:
+            output_config["format"] = {"type": "json_schema", "schema": json_schema}
+        if effort is not None:
+            output_config["effort"] = effort
+        if output_config:
+            kwargs["output_config"] = output_config
+        if thinking:
+            kwargs["thinking"] = {"type": "adaptive"}
+
+        use_stream = thinking or max_tokens >= 8192
+        if use_stream:
+            with self._client.messages.stream(**kwargs) as stream:
+                message = stream.get_final_message()
+        else:
+            message = self._client.messages.create(**kwargs)
+
+        self.usage.add_message(message, model)
+        stop = getattr(message, "stop_reason", "end_turn")
+        if stop == "refusal":
+            raise LLMRefusalError("model refused the request")
+        if stop == "max_tokens":
+            raise LLMTruncatedError("response truncated at max_tokens")
+
+        parts = [
+            block.text
+            for block in message.content
+            if getattr(block, "type", None) == "text"
+        ]
+        return "".join(parts)
