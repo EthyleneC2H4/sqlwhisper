@@ -104,7 +104,7 @@ def test_dry_run_gold_selfcheck(tmp_path, monkeypatch):
         "features": [], "requires_order": False,
         "question": "q", "gold_sql": "SELECT COUNT(*) FROM customers",
         "parallel_to": None}) + "\n", encoding="utf-8")
-    from scripts.make_sample_db import build_db
+    from text2sql_agent.sample_db import build_db
     db = tmp_path / "db.sqlite"
     build_db(db)
     monkeypatch.setenv("TEXT2SQL_DB_PATH", str(db))
@@ -120,7 +120,7 @@ def test_dry_run_catches_authoring_bug(tmp_path, monkeypatch, capsys):
         "features": [], "requires_order": False,
         "question": "q", "gold_sql": "SELECT * FROM missing_table",
         "parallel_to": None}) + "\n", encoding="utf-8")
-    from scripts.make_sample_db import build_db
+    from text2sql_agent.sample_db import build_db
     db = tmp_path / "db.sqlite"
     build_db(db)
     monkeypatch.setenv("TEXT2SQL_DB_PATH", str(db))

@@ -203,7 +203,7 @@ def main(argv: list[str] | None = None) -> int:
     config = AgentConfig.load()
     db_path = config.db_path
     if not db_path.is_file():
-        from scripts.make_sample_db import build_db
+        from text2sql_agent.sample_db import build_db
         print(f"[eval] 数据库不存在，正在生成 {db_path} ...")
         build_db(db_path)
 

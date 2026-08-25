@@ -52,7 +52,7 @@ def _cmd_ask(args: argparse.Namespace) -> int:
 
 # ------------------------------------------------------------------ init-db
 def _cmd_init_db(args: argparse.Namespace) -> int:
-    from scripts.make_sample_db import build_db   # deferred: heavy import
+    from text2sql_agent.sample_db import build_db   # deferred: heavy import
 
     out = Path(args.out) if args.out else AgentConfig.load().db_path
     if out.is_file() and not args.force:
@@ -66,6 +66,11 @@ def _cmd_init_db(args: argparse.Namespace) -> int:
 
 # -------------------------------------------------------------------- eval
 def _cmd_eval(args: argparse.Namespace) -> int:
+    # eval/ lives at the repo root, outside the installed package; make it
+    # importable from the console script (this project runs from a checkout).
+    repo_root = Path(__file__).resolve().parents[2]
+    if str(repo_root) not in sys.path:
+        sys.path.insert(0, str(repo_root))
     try:
         from eval.run_eval import main as eval_main
     except ImportError as exc:
@@ -81,6 +86,8 @@ def _cmd_eval(args: argparse.Namespace) -> int:
         argv += ["--tag", args.tag]
     if args.limit is not None:
         argv += ["--limit", str(args.limit)]
+    if args.dry_run:
+        argv += ["--dry-run"]
     return eval_main(argv)
 
 
@@ -108,6 +115,8 @@ def build_parser() -> argparse.ArgumentParser:
     p_eval.add_argument("--out")
     p_eval.add_argument("--tag")
     p_eval.add_argument("--limit", type=int)
+    p_eval.add_argument("--dry-run", action="store_true",
+                        help="仅自检 gold SQL，不调用 API")
 
     return parser
 

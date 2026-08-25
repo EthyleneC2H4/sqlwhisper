@@ -2,7 +2,7 @@ from pathlib import Path
 
 import pytest
 
-from scripts.make_sample_db import build_db
+from text2sql_agent.sample_db import build_db
 from text2sql_agent.linking import SchemaLinker, score_tables, tokenize
 from text2sql_agent.schema import ColumnInfo, DatabaseCatalog, SchemaIntrospector, TableInfo
 

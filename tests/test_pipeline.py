@@ -6,7 +6,7 @@ from pathlib import Path
 
 import pytest
 
-from scripts.make_sample_db import build_db
+from text2sql_agent.sample_db import build_db
 from text2sql_agent.config import AgentConfig
 from text2sql_agent.llm import UsageLedger
 from text2sql_agent.pipeline import Text2SQLPipeline

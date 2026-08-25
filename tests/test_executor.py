@@ -4,7 +4,7 @@ from pathlib import Path
 
 import pytest
 
-from scripts.make_sample_db import build_db
+from text2sql_agent.sample_db import build_db
 from text2sql_agent.executor import ExecResult, ExecutionFailure, ReadOnlyExecutor
 
 

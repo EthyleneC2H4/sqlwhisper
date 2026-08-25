@@ -1,6 +1,6 @@
 import sqlite3
 
-from scripts.make_sample_db import build_db
+from text2sql_agent.sample_db import build_db
 
 
 def _con(path):

@@ -6,7 +6,7 @@ from pathlib import Path
 
 import pytest
 
-from scripts.make_sample_db import build_db
+from text2sql_agent.sample_db import build_db
 from text2sql_agent.executor import ExecutionFailure, ReadOnlyExecutor
 from text2sql_agent.schema import SchemaIntrospector
 from text2sql_agent.validator import ValidationError, validate_sql
