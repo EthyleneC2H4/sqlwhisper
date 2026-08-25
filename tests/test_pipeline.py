@@ -1,0 +1,139 @@
+"""Pipeline orchestrator tests: deterministic state machine driven by a
+scripted LLM over REAL linking/validation/execution components."""
+
+import json
+from pathlib import Path
+
+import pytest
+
+from scripts.make_sample_db import build_db
+from text2sql_agent.config import AgentConfig
+from text2sql_agent.llm import UsageLedger
+from text2sql_agent.pipeline import Text2SQLPipeline
+
+
+class ScriptedLLM:
+    def __init__(self, responses):
+        self.responses = list(responses)
+        self.calls = []
+        self.usage = UsageLedger()
+
+    def generate_json(self, *, model, system, messages, json_schema=None,
+                      max_tokens=4096, thinking=True, effort=None,
+                      cache_system=True):
+        self.calls.append({"messages": messages})
+        self.usage.record(model=model, input_tokens=100, output_tokens=50)
+        return self.responses.pop(0)
+
+
+class StubSummarizer:
+    def summarize(self, *, question, exec_result, sql):
+        return f"ANSWER({exec_result.row_count} rows)"
+
+
+@pytest.fixture()
+def env(tmp_path):
+    db = tmp_path / "ecommerce.db"
+    build_db(db)
+    root = Path(__file__).resolve().parents[1]
+    cfg = AgentConfig(
+        db_path=db,
+        catalog_path=root / "data" / "catalog.json",
+        glossary_path=root / "data" / "glossary.md",
+        few_shot_path=root / "data" / "few_shot.jsonl",
+        learnings_path=tmp_path / "learnings.jsonl",
+    )
+    return cfg, tmp_path
+
+
+def _pipeline(env, responses):
+    cfg, _tmp = env
+    llm = ScriptedLLM(responses)
+    pipe = Text2SQLPipeline(cfg, client=llm, summarizer=StubSummarizer())
+    return pipe, llm
+
+
+_GOOD = {"sql": "SELECT COUNT(*) FROM customers",
+         "confidence": "high", "assumptions": [], "tables_used": ["customers"]}
+_BAD_TABLE = {"sql": "SELECT * FROM users", "confidence": "high",
+              "assumptions": [], "tables_used": []}
+
+
+def test_repairs_after_validation_failure(env):
+    pipe, llm = _pipeline(env, [_BAD_TABLE, _GOOD])
+    result = pipe.run("有多少位客户？")
+
+    assert result.status == "success"
+    assert result.total_attempts == 2
+    assert result.attempts[0].outcome == "validation_failed"
+    # sql reflects what ACTUALLY executed, incl. injected row cap
+    assert "COUNT(*) FROM customers" in result.sql
+    assert result.sql.endswith("LIMIT 200")
+    assert result.answer == "ANSWER(1 rows)"
+
+    # repair turn carried the verbatim validation error
+    msgs = llm.calls[1]["messages"]
+    assert len(msgs) == 3
+    assert "unknown table 'users'" in msgs[-1]["content"]
+
+    # success learned
+    lines = [json.loads(l) for l in env[1].joinpath("learnings.jsonl").read_text().splitlines()]
+    assert any(r["ok"] is True for r in lines)
+
+    # usage aggregated across both calls
+    assert result.usage_snapshot["calls"] == 2
+
+
+def test_single_attempt_success(env):
+    pipe, llm = _pipeline(env, [_GOOD])
+    result = pipe.run("How many customers are there?")
+    assert result.status == "success"
+    assert result.total_attempts == 1
+    assert result.confidence == "high"
+
+
+def test_exhausted_attempts_fails_and_records(env):
+    pipe, _llm = _pipeline(env, [
+        {"sql": "SELECT * FROM a1", "confidence": "low", "assumptions": [], "tables_used": []},
+        {"sql": "SELECT * FROM b2", "confidence": "low", "assumptions": [], "tables_used": []},
+        {"sql": "SELECT * FROM c3", "confidence": "low", "assumptions": [], "tables_used": []},
+    ])
+    result = pipe.run("统计问题")
+    assert result.status == "failed"
+    assert result.total_attempts == AgentConfig().max_total_attempts
+    assert all(a.outcome == "validation_failed" for a in result.attempts)
+    assert result.answer  # human-readable failure explanation present
+
+    lines = [json.loads(l) for l in env[1].joinpath("learnings.jsonl").read_text().splitlines()]
+    assert any(r["ok"] is False for r in lines)
+
+
+def test_empty_result_high_confidence_accepted(env):
+    empty_sql = {"sql": "SELECT name FROM customers WHERE segment='nope'",
+                 "confidence": "high", "assumptions": [], "tables_used": ["customers"]}
+    pipe, llm = _pipeline(env, [empty_sql])
+    result = pipe.run("有哪些 segment 为 nope 的客户？")
+    assert result.status == "success"
+    assert result.total_attempts == 1          # high confidence -> trust empty
+    assert len(llm.calls) == 1                 # no repair round-trip
+
+
+def test_empty_result_low_confidence_triggers_repair(env):
+    low_empty = {"sql": "SELECT name FROM customers WHERE city='亚特兰蒂斯'",
+                 "confidence": "medium", "assumptions": [], "tables_used": ["customers"]}
+    pipe, llm = _pipeline(env, [low_empty, _GOOD])
+    result = pipe.run("亚特兰蒂斯的客户有哪些？")
+    assert result.total_attempts == 2
+    msgs = llm.calls[1]["messages"]
+    assert "empty_result" in msgs[-1]["content"]
+
+
+def test_execution_error_repair_path(env):
+    """Valid SQL that fails at execution time (ambiguous column reference)."""
+    ambiguous = {"sql": "SELECT order_id FROM orders JOIN customers ON customer_id = customer_id",
+                 "confidence": "high", "assumptions": [], "tables_used": ["orders", "customers"]}
+    pipe, llm = _pipeline(env, [ambiguous, _GOOD])
+    result = pipe.run("订单和客户联起来查")
+    assert result.status == "success"
+    assert result.attempts[0].outcome == "execution_failed"
+    assert "ambiguous" in llm.calls[1]["messages"][-1]["content"].lower()
