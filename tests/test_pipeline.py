@@ -137,3 +137,15 @@ def test_execution_error_repair_path(env):
     assert result.status == "success"
     assert result.attempts[0].outcome == "execution_failed"
     assert "ambiguous" in llm.calls[1]["messages"][-1]["content"].lower()
+
+
+def test_no_execute_mode_returns_validated_sql_without_side_effects(env):
+    pipe, llm = _pipeline(env, [_GOOD])
+    result = pipe.run("有多少位客户？", execute=False)
+    assert result.status == "success"
+    assert result.sql.endswith("LIMIT 200")     # validated + LIMIT-injected
+    assert result.rows == []                    # nothing executed
+    lines = env[1].joinpath("learnings.jsonl").exists()
+    assert not lines                            # no learning record either
+    # summarizer never invoked -> only 1 LLM call
+    assert len(llm.calls) == 1

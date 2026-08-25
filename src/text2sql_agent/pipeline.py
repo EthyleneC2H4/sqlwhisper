@@ -107,7 +107,7 @@ class Text2SQLPipeline:
         return usage.snapshot() if usage is not None and hasattr(usage, "snapshot") else {}
 
     # ------------------------------------------------------------------ run
-    def run(self, question: str) -> PipelineResult:
+    def run(self, question: str, *, execute: bool = True) -> PipelineResult:
         cfg = self.config
         start = time.monotonic()
 
@@ -151,6 +151,21 @@ class Text2SQLPipeline:
                                               "validation_failed", str(exc)))
                 feedback_category, feedback_detail = "validation_error", str(exc)
                 continue
+
+            if not execute:
+                # --no-execute debug mode: validated SQL only, no side effects
+                attempts.append(AttemptRecord(attempt_no, parsed.sql,
+                                              "success", "execution skipped"))
+                return PipelineResult(
+                    status="success", question=question,
+                    answer=f"SQL 已生成并通过静态校验（未执行）：\n{parsed.sql}",
+                    sql=parsed.sql, attempts=attempts,
+                    total_attempts=attempt_no,
+                    elapsed_s=round(time.monotonic() - start, 3),
+                    assumptions=list(gen.assumptions),
+                    confidence=gen.confidence,
+                    usage_snapshot=self._usage_snapshot(),
+                )
 
             # ---- sandboxed execution -------------------------------------
             try:
