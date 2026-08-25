@@ -1,0 +1,76 @@
+import pytest
+
+from text2sql_agent.linking import tokenize
+from text2sql_agent.retriever import BM25Index, Example, FewShotRetriever
+
+
+def test_bm25_ranks_matching_doc_first():
+    idx = BM25Index()
+    doc_a = idx.add(tokenize("apple banana apple cherry"))
+    idx.add(tokenize("banana cherry"))
+    hits = idx.search(tokenize("apple juice"), k=2)
+    assert hits and hits[0][0] == doc_a
+
+
+def test_bm25_empty_query_returns_nothing():
+    idx = BM25Index()
+    idx.add(tokenize("something here"))
+    assert idx.search([], k=3) == []
+
+
+def test_retrieve_prefers_topically_similar(tmp_path):
+    f = tmp_path / "pool.jsonl"
+    rows = [
+        {"question": "客户的邮箱是什么格式", "sql": "SELECT email FROM customers LIMIT 5"},
+        {"question": "每个月的销售额是多少", "sql": "SELECT 1"},
+        {"question": "每个城市的库存总量", "sql": "SELECT 2"},
+    ]
+    f.write_text("\n".join(_dumps(r) for r in rows), encoding="utf-8")
+    r = FewShotRetriever([f])
+    top = r.retrieve("去年每个月的销售额是多少？", k=1)
+    assert len(top) == 1
+    assert top[0].sql == "SELECT 1"
+
+
+def test_retrieve_dedupes_identical_questions(tmp_path):
+    f = tmp_path / "pool.jsonl"
+    rows = [
+        {"question": "VIP 客户有多少", "sql": "SELECT 1"},
+        {"question": "vip 客户 有多少", "sql": "SELECT 2"},   # same normalized
+    ]
+    f.write_text("\n".join(_dumps(r) for r in rows), encoding="utf-8")
+    r = FewShotRetriever([f])
+    assert len(r._examples) == 1                      # collapsed at load
+    assert r.retrieve("VIP 客户有多少", k=5) == []      # never its own example
+
+
+def test_unrelated_query_returns_empty(tmp_path):
+    f = tmp_path / "pool.jsonl"
+    f.write_text(_dumps({"question": "每个月销售额", "sql": "SELECT 1"}), encoding="utf-8")
+    assert FewShotRetriever([f]).retrieve(" completely unrelated topic", k=3) == []
+
+
+def test_missing_file_raises(tmp_path):
+    with pytest.raises(FileNotFoundError):
+        FewShotRetriever([tmp_path / "nope.jsonl"])
+
+
+def test_merges_multiple_sources(tmp_path):
+    f1 = tmp_path / "seed.jsonl"
+    f2 = tmp_path / "learned.jsonl"
+    f1.write_text(_dumps({"question": "a 问题", "sql": "SELECT 1"}), encoding="utf-8")
+    f2.write_text(_dumps({"question": "b 问题", "sql": "SELECT 2",
+                          "source": "learned"}), encoding="utf-8")
+    exs = FewShotRetriever([f1, f2]).retrieve("b 相关", k=5)
+    sources = {e.source for e in exs}
+    assert any(e.sql == "SELECT 2" and e.source == "learned" for e in exs)
+
+
+def _dumps(obj) -> str:
+    import json
+    return json.dumps(obj, ensure_ascii=False)
+
+
+def test_example_defaults():
+    e = Example(question="q", sql="SELECT 1")
+    assert e.source == "seed"

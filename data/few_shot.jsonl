@@ -1,0 +1,10 @@
+{"question": "每个月的销售额是多少？按月份排列", "sql": "SELECT strftime('%Y-%m', order_date) AS month, ROUND(SUM(total_amount), 2) AS sales FROM orders WHERE status != 'cancelled' GROUP BY month ORDER BY month", "source": "seed"}
+{"question": "VIP客户一共有多少位？", "sql": "SELECT COUNT(*) FROM customers WHERE segment = 'vip'", "source": "seed"}
+{"question": "销量最高的前5个商品是哪些？", "sql": "SELECT p.name, SUM(i.quantity) AS total_qty FROM order_items i JOIN products p ON p.product_id = i.product_id JOIN orders o ON o.order_id = i.order_id WHERE o.status != 'cancelled' GROUP BY i.product_id, p.name ORDER BY total_qty DESC LIMIT 5", "source": "seed"}
+{"question": "哪些客户从来没有下过单？", "sql": "SELECT c.name FROM customers c WHERE NOT EXISTS (SELECT 1 FROM orders o WHERE o.customer_id = c.customer_id) ORDER BY c.name LIMIT 50", "source": "seed"}
+{"question": "每个商品类目的平均价格是多少？", "sql": "SELECT ca.name, ROUND(AVG(p.price), 2) AS avg_price FROM products p JOIN categories ca ON ca.category_id = p.category_id GROUP BY ca.category_id, ca.name ORDER BY avg_price DESC", "source": "seed"}
+{"question": "已取消的订单占总订单的比例是多少？", "sql": "SELECT ROUND(100.0 * SUM(CASE WHEN status = 'cancelled' THEN 1 ELSE 0 END) / COUNT(*), 2) AS cancel_rate_pct FROM orders", "source": "seed"}
+{"question": "2025年每个月的订单量是多少？", "sql": "SELECT strftime('%Y-%m', order_date) AS month, COUNT(*) AS order_count FROM orders WHERE strftime('%Y', order_date) = '2025' GROUP BY month ORDER BY month", "source": "seed"}
+{"question": "Top 5 best-selling products of all time?", "sql": "SELECT p.name, SUM(i.quantity) AS total_qty FROM order_items i JOIN products p ON p.product_id = i.product_id JOIN orders o ON o.order_id = i.order_id WHERE o.status != 'cancelled' GROUP BY i.product_id, p.name ORDER BY total_qty DESC LIMIT 5", "source": "seed"}
+{"question": "How many VIP customers live in Hangzhou?", "sql": "SELECT COUNT(*) FROM customers WHERE segment = 'vip' AND city = '杭州'", "source": "seed"}
+{"question": "库存不足10件的商品有哪些？", "sql": "SELECT name, stock FROM products WHERE stock < 10 ORDER BY stock ASC LIMIT 50", "source": "seed"}
