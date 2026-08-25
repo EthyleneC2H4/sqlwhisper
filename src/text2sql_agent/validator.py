@@ -52,7 +52,7 @@ def validate_sql(sql: str, catalog: DatabaseCatalog, *, always_limit: bool = Tru
     # 3. SELECT-only ----------------------------------------------------------
     forbidden_types = (
         exp.Insert, exp.Update, exp.Delete, exp.Create, exp.Drop,
-        exp.AlterTable, exp.Attach, exp.Detach, exp.Pragma, exp.Command,
+        exp.Alter, exp.Attach, exp.Detach, exp.Pragma, exp.Command,
     )
     if not isinstance(tree, exp.Select):
         if isinstance(tree, forbidden_types):
