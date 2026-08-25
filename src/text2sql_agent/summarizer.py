@@ -36,7 +36,10 @@ def _render_table(result: ExecResult, limit: int = MAX_DISPLAY_ROWS) -> str:
 
 def _fmt(value) -> str:
     if isinstance(value, float):
-        return f"{value:g}"
+        # integer-valued floats read better as ints; otherwise shortest repr
+        if value.is_integer() and abs(value) < 1e15:
+            return str(int(value))
+        return repr(round(value, 10))
     return str(value)
 
 

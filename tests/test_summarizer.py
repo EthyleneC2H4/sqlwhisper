@@ -59,7 +59,7 @@ def test_normal_call_uses_fast_model_without_thinking_path():
     user_msg = call["messages"][0]["content"]
     assert "每个月的销售额是多少？" in user_msg
     assert "SELECT COUNT(*) FROM orders" in user_msg
-    assert "(31.0)" in user_msg or "31.0" in user_msg
+    assert "(31.0)" in user_msg or "31" in user_msg.split("month_count")[-1]
 
 
 def test_truncation_flag_in_prompt():
