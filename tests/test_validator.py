@@ -136,3 +136,35 @@ def test_parsed_contract_fields(catalog):
     assert isinstance(p, ParsedSQL)
     assert p.columns >= {"order_id"}
     assert p.has_aggregation is False
+
+
+# --------------------------------------------------- sqlite alias semantics --
+def test_accepts_output_alias_in_group_by(catalog):
+    """SQLite allows GROUP BY on a SELECT alias (model-generated SQL does
+    this constantly); the whitelist must not reject it."""
+    p = _validate(catalog,
+                  "SELECT strftime('%Y-%m', order_date) AS month, COUNT(*) "
+                  "FROM orders GROUP BY month ORDER BY month")
+    assert p.has_aggregation is True
+
+
+def test_rejects_alias_reference_outside_group_context(catalog):
+    """WHERE may NOT reference output aliases -- still an error."""
+    with pytest.raises(ValidationError, match="unknown column"):
+        _validate(catalog,
+                  "SELECT total_amount AS amt FROM orders WHERE amt > 100")
+
+
+def test_accepts_derived_table_columns(catalog):
+    p = _validate(catalog,
+                  "SELECT category_name, price FROM ("
+                  "SELECT ca.name AS category_name, p.price "
+                  "FROM categories ca JOIN products p "
+                  "ON p.category_id = ca.category_id) WHERE price > 10")
+    assert "categories" in p.tables
+
+
+def test_rejects_bogus_column_from_derived_table(catalog):
+    with pytest.raises(ValidationError, match="unknown column 'nope'"):
+        _validate(catalog,
+                  "SELECT nope FROM (SELECT name FROM customers) ")
