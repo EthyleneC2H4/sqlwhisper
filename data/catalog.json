@@ -1,0 +1,54 @@
+{
+  "tables": {
+    "customers": {
+      "comment": "客户表",
+      "columns": {
+        "customer_id": "客户ID，主键",
+        "name": "客户姓名（中英文混合）",
+        "email": "电子邮箱",
+        "city": "所在城市（中英文混合）",
+        "signup_date": "注册日期，格式 YYYY-MM-DD",
+        "segment": "客户等级: basic=普通, plus=高级, vip=尊享VIP"
+      }
+    },
+    "categories": {
+      "comment": "商品类目表",
+      "columns": {
+        "category_id": "类目ID，主键",
+        "name": "类目名称（中英文）",
+        "description": "类目描述"
+      }
+    },
+    "products": {
+      "comment": "商品表",
+      "columns": {
+        "product_id": "商品ID，主键",
+        "name": "商品名称（中英文）",
+        "category_id": "所属类目ID，外键->categories.category_id",
+        "price": "当前售价（元）",
+        "stock": "库存数量",
+        "created_at": "上架日期"
+      }
+    },
+    "orders": {
+      "comment": "订单表",
+      "columns": {
+        "order_id": "订单ID，主键",
+        "customer_id": "下单客户ID，外键->customers.customer_id",
+        "order_date": "下单日期，格式 YYYY-MM-DD",
+        "status": "订单状态: pending=待发货, shipped=已发货, delivered=已送达, cancelled=已取消",
+        "total_amount": "订单总金额（元），等于明细行 quantity*unit_price 之和"
+      }
+    },
+    "order_items": {
+      "comment": "订单明细表（一行一个商品条目）",
+      "columns": {
+        "order_item_id": "明细ID，主键",
+        "order_id": "所属订单ID，外键->orders.order_id",
+        "product_id": "商品ID，外键->products.product_id",
+        "quantity": "购买数量",
+        "unit_price": "成交单价（元），下单时价格，可能与当前售价不同"
+      }
+    }
+  }
+}

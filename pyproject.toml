@@ -26,6 +26,7 @@ packages = ["src/text2sql_agent"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
+pythonpath = ["."]
 markers = [
     "api: tests that call the real Anthropic API (skipped unless TEXT2SQL_RUN_API_TESTS=1)",
 ]
