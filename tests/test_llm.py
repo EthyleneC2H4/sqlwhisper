@@ -183,7 +183,8 @@ def test_usage_ledger_accumulates_and_costs(fake):
     assert led.output_tokens == 100
     assert led.cache_read_tokens == 400
     # cost: in 100*2 @5/MTok + out 50*2 @25 + cache_read 200*2 @0.1*5
-    expected = (200 * 5 + 100 * 25 + 400 * 0.5) / 1_000_000
+    #       + cache_write 10*2 @1.25*5
+    expected = (200 * 5 + 100 * 25 + 400 * 0.5 + 20 * 6.25) / 1_000_000
     assert abs(led.cost_usd - expected) < 1e-12
 
 
