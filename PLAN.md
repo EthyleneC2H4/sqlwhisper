@@ -1,0 +1,83 @@
+# Text2SQL Agent 项目规划
+
+> 生成于 2026-08-26 · 基于 5 份并行调研报告（`research/`）· 详细任务级计划见
+> [`docs/superpowers/plans/2026-08-26-text2sql-agent.md`](docs/superpowers/plans/2026-08-26-text2sql-agent.md)
+
+## 1. 项目目标
+
+构建生产级 Text2SQL Agent：**自然语言（中/英）→ 静态校验的只读 SQL → 沙箱执行 → 有界自纠错 → 自然语言答案**，附双语评测集与可复现评测脚本。
+
+## 2. 调研结论（详见 research/）
+
+| 调研域 | 关键结论 |
+|---|---|
+| 开源项目 | Vanna 已归档但其「DDL+文档+QA 对」检索范式仍是标准；Dash 的错误学习存储、text2sql-framework 的极简循环值得借鉴 |
+| 方法论文 | 无需训练的 Top 技术：M-Schema 表示(+2~5%)、执行反馈修复循环(最大单点增益)、few-shot skeleton 检索、校准提示；对强模型过度剪枝 schema 反而有害 |
+| 基准评测 | Spider 1.0 已饱和失去区分度；自建评测应：执行比对(非字符串)、多重集语义、float 规范化、分层报告、防污染 |
+| 框架选型 | **手写循环胜出**——本项目是确定性 workflow 而非开放式 agent；LangGraph 能力过剩且抽象税高 |
+| LLM 实践 | 分环节模型路由；adaptive thinking 显著提升 SQL 正确率；confidence 用 enum（结构化输出不支持数值约束）；prefill 已废弃 |
+
+## 3. 技术栈（锁定）
+
+```
+Python 3.12 + uv          anthropic (官方 SDK)      sqlglot (静态校验)
+pydantic v2               sqlite3 stdlib (只读沙箱)  pytest
+```
+
+明确不引入：LangChain / LangGraph / LlamaIndex / DSPy / OpenAI 兼容层。
+
+## 4. 架构
+
+```mermaid
+flowchart LR
+    Q[用户问题 中/英] --> L[Schema Linking 词法+CJK bigram]
+    R[(few_shot.jsonl<br>+learnings.jsonl)] --> G
+    L --> S[M-Schema 渲染] --> G[SQL Generator<br>Claude 结构化输出<br>{sql, confidence, assumptions}]
+    G --> V[sqlglot Validator<br>语法/语句类型/标识符白名单/自动 LIMIT]
+    V -- 通过 --> E[只读执行器<br>mode=ro + authorizer + 行数上限 + 超时]
+    V -- 拒绝 --> G2[修复轮: 错误原文回喂]
+    E -- 执行错误/空结果 --> G2
+    G2 -. ≤3 次尝试 .-> G
+    E -- 成功 --> SU[Answer Summarizer<br>haiku 档·跟随问题语言]
+    E -- 失败轨迹 --> LR[Learning Store<br>成功沉淀回 few-shot 池]
+    SU --> A[自然语言答案]
+```
+
+核心设计原则：
+
+1. **确定性 workflow**：控制流全部由代码状态机掌握，LLM 只负责单阶段生成（Anthropic《Building Effective Agents》对固定管线场景的建议）
+2. **三层只读防线**：URI `mode=ro` → sqlglot 白名单校验 → SQLite authorizer 运行时拦截
+3. **有界自纠错**：总尝试 ≤3 次（研究结论 >3 会过度纠正），错误原文完整回喂
+4. **自我改进**：成功 QA 对沉淀进 few-shot 池（Dataherald/Dash 模式轻量版）
+5. **模型路由**：主生成 opus-5（可配 sonnet-5 省成本），总结/轻环节 haiku-4.5；prompt caching 降低重复 schema 成本
+
+## 5. 目录结构
+
+```
+src/text2sql_agent/
+  config.py llm.py schema.py linking.py retriever.py generator.py
+  validator.py executor.py summarizer.py learnings.py pipeline.py cli.py
+scripts/make_sample_db.py        # 确定性示例库（电商，26 列）
+data/  ecommerce.db catalog.json glossary.md few_shot.jsonl learnings.jsonl
+eval/  questions.jsonl run_eval.py EVALUATION.md   # 40 题双语 + 多重集执行比对
+tests/                           # 全离线 mock 单测 + 门控真实 API 冒烟
+research/                        # 五份调研报告
+docs/superpowers/plans/          # 任务级实施计划（16 Tasks，TDD）
+```
+
+## 6. 里程碑
+
+| # | 里程碑 | 状态 |
+|---|---|---|
+| M1 | 前沿调研（5 域并行） | ✅ 完成 |
+| M2 | 架构方案与实施计划 | ✅ 完成 |
+| M3 | 骨架+配置+示例库 | ⏳ |
+| M4 | 核心流水线 11 组件（TDD） | ⏳ |
+| M5 | 双语评测集+基线跑分 | ⏳ |
+| M6 | README+端到端验证收尾 | ⏳ |
+
+## 7. 风险与对策
+
+- **子代理上下文爆炸**（本会话已发生 4 次）：实施阶段内联执行为主；LLM API 绑定细节以 claude-api 技能文档为准，不凭记忆写
+- **gold SQL 与生成数据不一致**：评测集构建含逐条真库验证回路 + dry-run 自检 fail-fast
+- **成本失控**：评测前预估调用数与费用并打印；支持 sonnet/haiku 降档配置
