@@ -1,158 +1,174 @@
-# sqlwhisper 🗣️→💾
+<div align="center">
 
-> Whisper your data into existence — 把自然语言低语成可执行的 SQL。
+# 🗣️ sqlwhisper 💾
 
-一个面向 SQLite 的生产级 Text2SQL Agent：自然语言（中/英）→ SQL → 沙箱执行 → 自然语言答案。
-确定性手写工作流，不依赖任何 agent 框架；核心依赖只有 `anthropic`、`openai`、`sqlglot`、`pydantic`。
+**Whisper your data into existence.**
 
-```bash
-uv tool install .        # 或 pipx install .
-sqlwhisper ask "VIP 客户一共有多少位？"
-```
+A deterministic Text2SQL agent for SQLite — natural language in,
+validated read-only SQL and a natural-language answer out.
+Hand-written workflow, zero agent framework.
 
-> 架构与选型依据见 [PLAN.md](PLAN.md) 与 [research/](research/)（开源格局、评测方法学、
-> 方法论文、框架取舍、模型选型五份调研报告）。
+[English](./README.md) | [简体中文](./README.zh-CN.md)
 
-## 架构
+![Python](https://img.shields.io/badge/python-3.10%2B-blue)
+![Tests](https://img.shields.io/badge/tests-150%20passing-brightgreen)
+![License](https://img.shields.io/badge/license-MIT-green)
+![Framework](https://img.shields.io/badge/agent%20framework-none-orange)
+![Dialect](https://img.shields.io/badge/dialect-SQLite-lightgrey)
+
+</div>
+
+---
+
+## Why sqlwhisper?
+
+Most Text2SQL demos stop at "the LLM wrote some SQL." sqlwhisper treats that SQL as **untrusted input**: every identifier is whitelist-checked against the live schema before execution, every query runs inside a read-only jail, and a bounded self-correction loop feeds real errors back to the model instead of hoping for the best.
+
+| | |
+|---|---|
+| 🧭 **Deterministic pipeline** | Link → retrieve → generate → validate → execute → summarize. Control flow lives in one readable file — no LangGraph/LlamaIndex abstraction tax. |
+| 🛡️ **Hallucination firewall** | sqlglot static validation: SELECT-only, identifier whitelisting scoped like SQLite itself (CTEs, derived tables, UNION arms, output aliases). |
+| 🔒 **Sandboxed execution** | `mode=ro` URI connection + SQLite authorizer callback + statement timeout + automatic `LIMIT` injection. |
+| 🔁 **Bounded self-repair** | ≤3 attempts; validation errors, execution errors, timeouts, empty results *and* unusable LLM responses all feed back as structured repair hints. |
+| 📚 **Learning loop** | Successful question→SQL pairs persist and flow back into BM25 few-shot retrieval — the agent gets better with use. |
+| 🌐 **Truly bilingual** | Chinese or English questions in; CJK-aware lexical linking and language-matched answers out. |
+| 🔌 **Dual backends** | Anthropic (default) or any OpenAI-compatible gateway (OpenCode Zen), behind one duck-typed interface. |
+
+## Architecture
 
 ```mermaid
 flowchart LR
-    Q[自然语言问题] --> L[词法 Schema Linking]
-    L --> S[M-Schema 渲染<br/>+ 业务术语表 Evidence]
-    Q --> R[BM25 Few-shot 检索<br/>含学习库成功案例]
-    S --> G[Claude 结构化输出<br/>SQL + confidence + assumptions]
+    Q[Natural-language question] --> L[Lexical Schema Linking<br/>CJK bigrams]
+    L --> S[M-Schema rendering<br/>+ business glossary evidence]
+    Q --> R[BM25 few-shot retrieval<br/>incl. learned successes]
+    S --> G[Structured output generation<br/>SQL + confidence + assumptions]
     R --> G
-    G --> V[sqlglot 静态校验<br/>SELECT-only / 标识符白名单 / LIMIT]
-    V -->|失败·带原始报错回传| G
-    V --> E[SQLite 只读沙箱执行<br/>URI mode=ro + authorizer + 超时]
-    E -->|失败·带原始报错回传| G
-    E --> P{空结果且 confidence 低?}
-    P -->|是，预算内| G
-    P -->|否| A[答案摘要<br/>fast model / 本地模板]
-    A --> OUT[PipelineResult<br/>答案 · SQL · 尝试轨迹 · token/成本]
-    OUT --> LS[(学习库 JSONL)]
+    G --> V[sqlglot static validation<br/>SELECT-only / identifier whitelist / LIMIT]
+    V -->|failure · verbatim error fed back| G
+    V --> E[Read-only sandbox execution<br/>URI mode=ro + authorizer + timeout]
+    E --> A[Grounded answer summarization]
 ```
 
-自我修复循环**硬上限 3 次**（研究共识：更多轮次导致过度修正），每次反馈携带
-逐字错误文本与错误类别（`validation_error` / `execution_error` / `timeout` /
-`empty_result`）。
-
-## 快速开始
+## Quickstart
 
 ```bash
-# 1. 安装（uv 或 pip）
-uv sync                       # 或: pip install -e .
+# install (or: pip install -e .)
+uv sync
 
-# 2. 配置后端（二选一，见 .env.example）
-cp .env.example .env          # A: ANTHROPIC_API_KEY=sk-ant-...（默认）
-                              # B: TEXT2SQL_PROVIDER=opencode + OPENCODE_API_KEY=...（免费档）
+# build the demo e-commerce database (deterministic, seeded)
+uv run sqlwhisper init-db
 
-# 3. 生成确定性示例库（200 客户 / 150 商品 / 800 订单，seed=42 可复现）
-uv run text2sql init-db
-
-# 4. 提问
-uv run text2sql ask "今年每个月的销售额是多少？"
-uv run text2sql ask "Which products have never been bought by VIP customers?" --json
-uv run text2sql ask "查询最贵的5件商品" --no-execute   # 仅生成+校验，不执行
+# ask something — Chinese or English
+uv run sqlwhisper ask "VIP 客户一共有多少位？"
 ```
-
-### 双后端
-
-| 后端 | 配置 | 说明 |
-|---|---|---|
-| `anthropic`（默认） | `ANTHROPIC_API_KEY` | 官方 SDK；结构化输出 + adaptive thinking + prompt caching |
-| `opencode` | `TEXT2SQL_PROVIDER=opencode`<br>`OPENCODE_API_KEY` | OpenAI 兼容网关；免费档实测可用模型：`laguna-s-2.1-free`（生成+摘要）、`nemotron-3-ultra-free`（更强但时延方差大）；内置瞬时错误重试 |
-
-两后端共享同一客户端接口，切换只改环境变量，流水线零改动。
-
-### 输出示例
 
 ```text
-答案: 共有 82 位 VIP 或 PLUS 客户。
-
-SQL: SELECT COUNT(*) FROM customers WHERE segment IN ('vip', 'plus') LIMIT 200
-
-耗时 6.3s · 尝试 1 次 · tokens 3841 · 成本 ≈ $0.0142
+答案：VIP 客户一共有 23 位。
+SQL:   SELECT COUNT(*) FROM customers WHERE segment = 'vip' LIMIT 200
+耗时 6.2s · 尝试 1 次 · tokens 1,240 · 成本 ≈ $0.0000
 ```
 
-## 安全模型（三层只读防线）
-
-| 层 | 机制 | 拦截 |
-|---|---|---|
-| 1 | SQLite URI `file:...?mode=ro` | 物理只读打开数据库文件 |
-| 2 | sqlglot 静态校验 | 非 SELECT（INSERT/UPDATE/DELETE/DDL/PRAGMA…）、多语句、幻觉表名/列名一律拒绝；缺失时自动注入 `LIMIT` |
-| 3 | `sqlite3` authorizer 白名单 | 运行期仅放行 SELECT/READ/FUNCTION，其余逐操作拒绝 |
-
-另有行数上限（默认 200）与 progress-handler 超时（默认 30s）兜底。
-标识符校验对齐 SQLite 语义：CTE/派生表输出列、GROUP BY 引用 SELECT 别名均合法，
-不会误杀模型常写的有效 SQL。
-
-## 项目结构
-
-```
-src/text2sql_agent/
-  config.py      # .env 加载 + TEXT2SQL_* 环境变量覆盖 + AgentConfig
-  schema.py      # PRAGMA 内省 → DatabaseCatalog → M-Schema 渲染（XiYan 风格）
-  linking.py     # 词法 schema linking：表×3 列×2 注释×1 打分 + FK 一跳扩展
-  retriever.py   # BM25 few-shot 检索（DAIL-SQL 式问题相似度）
-  llm.py         # Anthropic SDK 封装：结构化输出/缓存/流式/用量台账
-  generator.py   # SQL 生成 prompt（校准提示 C3 式）+ 四类修复反馈
-  validator.py   # sqlglot 防火墙（见上）
-  executor.py    # 只读沙箱执行器
-  summarizer.py  # 结果→自然语言（空结果零调用本地模板）
-  learnings.py   # 学习库：成功问答回流 few-shot 池（Dash 模式）
-  pipeline.py    # 编排器：有界自修复状态机
-  cli.py         # text2sql ask | init-db | eval
-data/
-  catalog.json   # 双语列注释（Evidence 注入）
-  glossary.md    # 业务术语权威口径（VIP客户→segment='vip' 等）
-  few_shot.jsonl # 10 条已验证双语种子示例
-eval/
-  questions.jsonl        # 40 题（zh/en 各 20，难度 simple×12/moderate×16/challenging×12）
-  run_eval.py            # 多重集执行准确率评测器
-scripts/
-  make_sample_db.py      # 确定性样例库生成器
-  build_eval_set.py      # 评测集作者工具（gold 当场验证）
-tests/                   # 120 项测试（TDD 全程）
-research/                # 五份前沿调研报告
-docs/superpowers/plans/  # 实施计划书
-```
-
-## 评测
+Other commands:
 
 ```bash
-# gold 自检（不调 API，秒级）
-uv run python -m eval.run_eval --dry-run
-
-# 完整基线（真实 API，40 题 × ≤3 次尝试）
-uv run text2sql eval --tag baseline --out eval/EVALUATION.md
-
-# 免费档限速环境：题目间加间隔，429 自动等待分钟级退避
-uv run text2sql eval --tag baseline --pace-s 10
+uv run sqlwhisper ask "Top 5 products by revenue" --json     # machine-readable output
+uv run sqlwhisper ask "..." --no-execute                     # validated SQL only, never executed
+uv run sqlwhisper eval --dry-run                             # gold self-check, zero API calls
 ```
 
-协议采用**执行比对而非字符串比对**：浮点规范化（`1.0 == 1.00 == 1`）、多重集语义
-（题目声明 `requires_order` 时才比对顺序）、gold 先行自检且 authoring bug 整体
-fail-fast。报告含环境面板、总分面板、难度×语言交叉表与逐题失败剖析。
+Configure your backend in `.env` (see [.env.example](.env.example)):
 
-> 免费档注意：OpenCode Zen 免费池有**每日请求上限（约 200 次/日，滚动 24 小时窗口）**
-> ——`FreeUsageLimitError` 即此配额耗尽，秒/分钟级退避无效（客户端已做 fail-fast，
-> 直接提示等重置）。评测约消耗 90–120 次请求（40 题 × 生成+摘要+修复），一天内
-> 完整跑两次基线就会触顶。临时性 503 / 每分钟限速另有分钟级退避（20s/45s）处理。
-> 详见 [zen 文档](https://opencode.ai/docs/zen/)与
-> [issue #33318](https://github.com/anomalyco/opencode/issues/33318)、
-> [issue #16844](https://github.com/anomalyco/opencode/issues/16844)。
+```bash
+# Anthropic (default)
+ANTHROPIC_API_KEY=sk-ant-...
 
-## 设计决策（详见 PLAN.md / research/）
+# — or — OpenCode Zen free tier (OpenAI-compatible)
+TEXT2SQL_PROVIDER=opencode
+OPENCODE_API_KEY=...
+TEXT2SQL_MAIN_MODEL=laguna-s-2.1-free
+TEXT2SQL_FAST_MODEL=laguna-s-2.1-free
+```
 
-- **手写工作流 > agent 框架**：流水线固定、步骤可枚举时，LangGraph/LlamaIndex 只增加抽象税；
-  控制流全部在 `pipeline.py` 一个文件里可读可测。
-- **confidence 为枚举非数值**：结构化输出不支持数值区间约束，`high/medium/low`
-  同时驱动"空结果是否值得修复"策略。
-- **空结果 ≠ 成功**：低置信度空结果触发修复轮（预算内），高置信度信任之——
-  来自 BIRD 分析的错误信号研究。
-- **学习闭环**：成功 question→SQL 对持久化后回流 BM25 语料，随使用越来越准。
+## How a question flows through
+
+1. **Schema linking** — CJK-bigram lexical matching picks the relevant tables; below a column budget the full schema is injected.
+2. **Context assembly** — an M-Schema rendering plus a business-glossary block ("VIP customer → `segment='vip'`"), plus top-k BM25 few-shot examples drawn from both the curated corpus and the learning store.
+3. **Structured generation** — one call, JSON-schema-constrained output: `{sql, confidence, assumptions[], tables_used[]}`. Small-model shape slips are coerced honestly (missing confidence ⇒ `low`).
+4. **Static validation** — parse (SQLite dialect) → exactly one statement → SELECT-only → identifier whitelist resolved *with SQLite scoping semantics*: CTE outputs (including aliased references), derived-table outputs, compound-SELECT arms, and GROUP BY/HAVING/ORDER BY alias references are all understood. Hallucinated identifiers are rejected with the exact reason.
+5. **Sandboxed execution** — read-only connection, authorizer allow-list, timeout, row cap; `LIMIT 200` injected automatically when absent.
+6. **Bounded self-correction** — failures feed the next attempt as a structured hint (`validation_error`, `execution_error`, `timeout`, `empty_result`, `response_error`) carrying the verbatim error text. Research consensus caps this at 3 attempts.
+7. **Grounded answering** — the summarizer may only cite numbers present in the result set; if the polishing call fails, a deterministic fallback renders the actual rows so a successful execution is never lost.
+8. **Learning** — successes persist to `data/learnings.jsonl` and re-enter retrieval next time.
+
+## Configuration reference
+
+| Env var | Default | Purpose |
+|---|---|---|
+| `TEXT2SQL_PROVIDER` | `anthropic` | `anthropic` or `opencode` |
+| `ANTHROPIC_API_KEY` | – | required for the Anthropic path |
+| `OPENCODE_API_KEY` | – | required when provider = `opencode` |
+| `TEXT2SQL_OPENCODE_BASE_URL` | `https://opencode.ai/zen/v1` | OpenAI-compatible endpoint |
+| `TEXT2SQL_MAIN_MODEL` | `claude-opus-5` | SQL generation model |
+| `TEXT2SQL_FAST_MODEL` | `claude-haiku-4.5` | answer-polishing model |
+| `TEXT2SQL_MAX_ATTEMPTS` | `3` | self-correction budget |
+| `TEXT2SQL_MAX_ROWS` | `200` | hard row cap per query |
+| `TEXT2SQL_QUERY_TIMEOUT_S` | `30` | statement timeout |
+| `TEXT2SQL_FEW_SHOT_K` | `3` | retrieved examples per question |
+| `TEXT2SQL_DB_PATH` | `data/ecommerce.db` | target database |
+
+## Safety model
+
+| Layer | Mechanism |
+|---|---|
+| Generation contract | system prompt forbids mutation; output constrained to one SELECT |
+| Static validation | sqlglot: single statement, SELECT-only, identifier whitelist, no `INTO` |
+| Execution jail | SQLite `mode=ro` URI + `set_authorizer` allow-list + timeout + auto-LIMIT |
+
+Defense in depth: even if a malicious statement survived validation, the authorizer denies writes, attaches, and pragmas at the C level.
+
+## Evaluation
+
+40 questions (zh/en × simple/moderate/challenging) against a deterministic seed-42 e-commerce database, scored by **multiset execution accuracy** — result sets compared, never strings; floats canonicalized; order compared only when the question demands it; every gold query self-executes first and an authoring bug fails the whole run.
+
+```bash
+uv run text2sql eval --dry-run          # gold self-check only, no API calls
+uv run text2sql eval --tag baseline     # full run → eval/EVALUATION.md
+```
+
+> **Free-tier note:** OpenCode Zen's free pool allows ~200 requests/day on a rolling 24 h window. When exhausted, `FreeUsageLimitError` is detected and fails fast (retry backoff cannot help). A full eval consumes roughly 90–120 requests. Transient 503 s and per-minute limits are handled with minute-scale backoff; use `--pace-s 10` to stay under the per-minute ceiling.
+
+## Project structure
+
+```text
+src/text2sql_agent/
+  pipeline.py        # orchestrator: the whole control flow
+  linking.py         # CJK-aware lexical schema linking
+  retriever.py       # BM25 few-shot (+ learning store)
+  generator.py       # structured-output prompts & repair turns
+  validator.py       # sqlglot hallucination firewall
+  executor.py        # read-only sandboxed execution
+  summarizer.py      # grounded answers + local fallback
+  learnings.py       # success/failure store feeding retrieval
+  llm.py             # Anthropic + OpenAI-compatible clients, retries
+  config.py          # pydantic settings, .env loading
+  cli.py             # ask / init-db / eval
+eval/
+  questions.jsonl    # 40 bilingual questions, machine-verified golds
+  run_eval.py        # multiset execution-accuracy runner
+scripts/
+  build_eval_set.py  # scenario table + immediate gold verification
+research/            # five survey reports backing the design choices
+PLAN.md              # architecture decisions, milestones, trade-offs
+tests/               # 150 tests, TDD red→green throughout
+```
+
+## Design decisions (short version)
+
+- **Hand-written workflow over agent frameworks** — the steps are enumerable; a state machine you can read beats a graph you can debug.
+- **`confidence` is an enum, not a number** — structured output can't constrain numeric ranges, and the enum drives the empty-result repair policy.
+- **Empty result ≠ success** — a low-confidence empty result triggers a repair round; high confidence trusts itself.
+- Full rationale, survey citations, and the documented list of accepted low-severity trade-offs live in [PLAN.md](PLAN.md) and [research/](research/).
 
 ## License
 
-MIT
+[MIT](LICENSE)
