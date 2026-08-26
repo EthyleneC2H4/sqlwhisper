@@ -36,8 +36,9 @@ flowchart LR
 # 1. 安装（uv 或 pip）
 uv sync                       # 或: pip install -e .
 
-# 2. 配置 API Key
-cp .env.example .env          # 填入 ANTHROPIC_API_KEY=sk-ant-...
+# 2. 配置后端（二选一，见 .env.example）
+cp .env.example .env          # A: ANTHROPIC_API_KEY=sk-ant-...（默认）
+                              # B: TEXT2SQL_PROVIDER=opencode + OPENCODE_API_KEY=...（免费档）
 
 # 3. 生成确定性示例库（200 客户 / 150 商品 / 800 订单，seed=42 可复现）
 uv run text2sql init-db
@@ -47,6 +48,15 @@ uv run text2sql ask "今年每个月的销售额是多少？"
 uv run text2sql ask "Which products have never been bought by VIP customers?" --json
 uv run text2sql ask "查询最贵的5件商品" --no-execute   # 仅生成+校验，不执行
 ```
+
+### 双后端
+
+| 后端 | 配置 | 说明 |
+|---|---|---|
+| `anthropic`（默认） | `ANTHROPIC_API_KEY` | 官方 SDK；结构化输出 + adaptive thinking + prompt caching |
+| `opencode` | `TEXT2SQL_PROVIDER=opencode`<br>`OPENCODE_API_KEY` | OpenAI 兼容网关；免费档实测可用模型：`laguna-s-2.1-free`（生成+摘要）、`nemotron-3-ultra-free`（更强但时延方差大）；内置瞬时错误重试 |
+
+两后端共享同一客户端接口，切换只改环境变量，流水线零改动。
 
 ### 输出示例
 

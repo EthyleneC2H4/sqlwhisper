@@ -22,9 +22,16 @@
 ```
 Python 3.12 + uv          anthropic (官方 SDK)      sqlglot (静态校验)
 pydantic v2               sqlite3 stdlib (只读沙箱)  pytest
+openai (可选第二后端，见下方修订)
 ```
 
-明确不引入：LangChain / LangGraph / LlamaIndex / DSPy / OpenAI 兼容层。
+明确不引入：LangChain / LangGraph / LlamaIndex / DSPy。
+
+> **修订（2026-08-26）**：应用户要求新增 OpenCode Zen 免费档后端
+> （`TEXT2SQL_PROVIDER=opencode`，OpenAI 兼容协议，官方 `openai` SDK 直连，
+> 非 shim 层）。Anthropic 仍是默认后端；两后端共享同一 duck-typed 接口
+> （generate_json/generate_text/usage ledger），流水线对其无感知。免费档上游
+> 不稳定（503/空响应），客户端层加了瞬时错误重试。
 
 ## 4. 架构
 
