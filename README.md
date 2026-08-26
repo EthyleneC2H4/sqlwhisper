@@ -128,9 +128,13 @@ uv run text2sql eval --tag baseline --pace-s 10
 （题目声明 `requires_order` 时才比对顺序）、gold 先行自检且 authoring bug 整体
 fail-fast。报告含环境面板、总分面板、难度×语言交叉表与逐题失败剖析。
 
-> 免费档注意：OpenCode Zen 免费 RPM 配额按分钟重置。客户端对 429 使用分钟级退避
-> （20s/45s），评测建议 `--pace-s 10`；否则配额耗尽后所有题目将以 llm_error 失败，
-> 测得的是限速行为而非模型能力。
+> 免费档注意：OpenCode Zen 免费池有**每日请求上限（约 200 次/日，滚动 24 小时窗口）**
+> ——`FreeUsageLimitError` 即此配额耗尽，秒/分钟级退避无效（客户端已做 fail-fast，
+> 直接提示等重置）。评测约消耗 90–120 次请求（40 题 × 生成+摘要+修复），一天内
+> 完整跑两次基线就会触顶。临时性 503 / 每分钟限速另有分钟级退避（20s/45s）处理。
+> 详见 [zen 文档](https://opencode.ai/docs/zen/)与
+> [issue #33318](https://github.com/anomalyco/opencode/issues/33318)、
+> [issue #16844](https://github.com/anomalyco/opencode/issues/16844)。
 
 ## 设计决策（详见 PLAN.md / research/）
 
