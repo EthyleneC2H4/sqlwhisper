@@ -196,6 +196,9 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--tag", default="")
     parser.add_argument("--dry-run", action="store_true",
                         help="gold self-check only; no API calls")
+    parser.add_argument("--pace-s", type=float, default=0.0,
+                        help="seconds to sleep between questions (free-tier "
+                             "RPM quotas need pacing, e.g. 10)")
     parser.add_argument("--out", default=None,
                         help="report path (default eval/EVALUATION.md)")
     args = parser.parse_args(argv)
@@ -228,9 +231,15 @@ def main(argv: list[str] | None = None) -> int:
         return 1
 
     est_calls = len(questions) * 2
-    est_cost = est_calls * (3500 * 5 + 700 * 25) / 1e6 * 0.6   # rough, cache-aware
+    if config.provider == "opencode":
+        cost_note = "免费档，预计成本 ≈ $0"
+    else:
+        # rough, cache-aware anthropic estimate
+        est_cost = est_calls * (3500 * 5 + 700 * 25) / 1e6 * 0.6
+        cost_note = f"预计成本 ≈ ${est_cost:.2f}（粗估）"
+    pace_note = f" · 节奏 {args.pace_s}s/题" if args.pace_s else ""
     print(f"[eval] {len(questions)} 题 · 模型 {config.main_model} · "
-          f"预计成本 ≈ ${est_cost:.2f}（粗估）")
+          f"{cost_note}{pace_note}")
 
     pipeline = Text2SQLPipeline(config)
     pipeline._ensure_client()
@@ -273,6 +282,8 @@ def main(argv: list[str] | None = None) -> int:
             detail=detail))
         print(f"[{i:>2}/{len(questions)}] {q['id']:<14} {status:<18} "
               f"{run.total_attempts} 次 · {latency:.1f}s")
+        if args.pace_s and i < len(questions):
+            time.sleep(args.pace_s)          # stay under free-tier RPM quota
 
     metrics = compute_metrics(results)
     env = {"date": time.strftime("%Y-%m-%d %H:%M %Z"),

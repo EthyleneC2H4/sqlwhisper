@@ -109,9 +109,15 @@ def _validate_raw(raw: dict) -> GeneratedSQL:
     LLMBadJSONError so the pipeline repair loop handles them like any
     other unusable response."""
     if isinstance(raw, dict):
+        # zen's "strict" json_schema is best-effort: some responses carry
+        # only {"sql": ...}. Fill honest defaults instead of burning an
+        # attempt -- an unreported confidence IS low confidence.
+        raw.setdefault("assumptions", [])
+        raw.setdefault("tables_used", [])
+        if not raw.get("confidence"):
+            raw["confidence"] = "low"
         for key in ("assumptions", "tables_used"):
-            if key in raw:
-                raw[key] = _coerce_list(raw[key])
+            raw[key] = _coerce_list(raw[key])
     try:
         return GeneratedSQL(**raw)
     except PydValidationError as exc:

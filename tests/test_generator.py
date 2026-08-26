@@ -109,3 +109,13 @@ def test_string_assumptions_coerced_to_list():
     out = _gen(llm).generate(question="q", schema_text="s",
                              examples=[], glossary="", language_hint="zh")
     assert out.assumptions == ["only one filter applied"]
+
+
+def test_missing_fields_get_honest_defaults():
+    """Zen gateway's 'strict' json_schema is best-effort: some responses
+    carry only {'sql': ...}. Default rather than burn an attempt."""
+    llm = ScriptedLLM([{"sql": "SELECT COUNT(*) FROM customers"}])
+    out = _gen(llm).generate(question="q", schema_text="s",
+                             examples=[], glossary="", language_hint="zh")
+    assert out.confidence == "low"          # unreported -> low, drives repair policy
+    assert out.assumptions == [] and out.tables_used == []

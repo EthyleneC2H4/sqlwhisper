@@ -5,7 +5,7 @@ import pytest
 
 from text2sql_agent.config import AgentConfig
 from text2sql_agent.llm import (LLMRefusalError, LLMTruncatedError,
-                                OpenCodeClient, make_client)
+                                OpenCodeClient, RATE_LIMIT_DELAYS, make_client)
 
 
 class FakeCompletions:
@@ -181,3 +181,32 @@ def test_null_message_treated_as_empty_and_retried(mkzen, monkeypatch):
                                     {"completions": completions})()})()
     out = zen.generate_json(model="m", system="s", messages=[])
     assert out == {"sql": "SELECT 1"}
+
+
+def test_rate_limit_uses_long_backoff(mkzen, monkeypatch):
+    """Free-tier 429 means a per-minute quota; short retries are useless."""
+    import text2sql_agent.llm as L
+
+    class RateLimited:
+        def __init__(self):
+            self.calls = 0
+
+        def create(self, **kwargs):
+            self.calls += 1
+            if self.calls < 3:
+                err = Exception("429 FreeUsageLimitError")
+                raise err
+            return _resp()
+
+    sleeps = []
+    import time as _t
+    monkeypatch.setattr(_t, "sleep", lambda s: sleeps.append(s))
+    monkeypatch.setattr(L, "_is_retryable", lambda e: "429" in str(e))
+
+    zen = mkzen()
+    rl = RateLimited()
+    zen._client = type("C", (), {"chat": type("Chat", (),
+                                    {"completions": rl})()})()
+    out = zen.generate_json(model="m", system="s", messages=[])
+    assert out == {"sql": "SELECT 1"}
+    assert sleeps == [RATE_LIMIT_DELAYS[0], RATE_LIMIT_DELAYS[1]]

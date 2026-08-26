@@ -212,7 +212,24 @@ def _is_retryable(exc: Exception) -> bool:
         openai.RateLimitError,
         openai.APITimeoutError,
         openai.APIConnectionError,
-    ))
+    )) or "429" in str(exc)
+
+
+def _is_rate_limit(exc: Exception) -> bool:
+    """Free-tier quota errors: the window is minutes, so retries must
+    wait minute-scale (a 2s retry just burns attempts)."""
+    if "429" in str(exc):
+        return True
+    try:
+        import openai
+        return isinstance(exc, openai.RateLimitError)
+    except ImportError:                         # pragma: no cover
+        return False
+
+
+# Minute-scale waits for 429 FreeUsageLimitError (per-minute quota resets
+# on the minute boundary; seconds-scale backoff never survives it).
+RATE_LIMIT_DELAYS = (20.0, 45.0)
 
 
 class OpenCodeClient:
@@ -276,6 +293,8 @@ class OpenCodeClient:
                 if not _is_retryable(exc):
                     raise
                 last = exc
+                if _is_rate_limit(exc):
+                    delays = RATE_LIMIT_DELAYS     # quota resets on the minute
             if i < attempts - 1:
                 time.sleep(delays[min(i, len(delays) - 1)])
         raise LLMError(f"request failed after {attempts} attempts: {last}")
