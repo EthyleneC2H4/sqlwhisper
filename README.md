@@ -1,7 +1,14 @@
-# Text2SQL Agent
+# sqlwhisper 🗣️→💾
+
+> Whisper your data into existence — 把自然语言低语成可执行的 SQL。
 
 一个面向 SQLite 的生产级 Text2SQL Agent：自然语言（中/英）→ SQL → 沙箱执行 → 自然语言答案。
-确定性手写工作流，不依赖任何 agent 框架；核心依赖只有 `anthropic`、`sqlglot`、`pydantic`。
+确定性手写工作流，不依赖任何 agent 框架；核心依赖只有 `anthropic`、`openai`、`sqlglot`、`pydantic`。
+
+```bash
+uv tool install .        # 或 pipx install .
+sqlwhisper ask "VIP 客户一共有多少位？"
+```
 
 > 架构与选型依据见 [PLAN.md](PLAN.md) 与 [research/](research/)（开源格局、评测方法学、
 > 方法论文、框架取舍、模型选型五份调研报告）。

@@ -1,8 +1,9 @@
 [project]
-name = "text2sql-agent"
+name = "sqlwhisper"
 version = "0.1.0"
-description = "Production-grade Text2SQL agent: NL -> validated read-only SQL -> self-correction -> natural-language answer"
+description = "Whisper your data into existence: deterministic Text2SQL agent with a hallucination firewall -- schema linking, BM25 few-shot, sqlglot validation, sandboxed execution, bounded self-repair"
 requires-python = ">=3.10"
+license = { text = "MIT" }
 dependencies = [
     "anthropic>=1.0.0",
     "openai>=3.3.1",
@@ -11,7 +12,8 @@ dependencies = [
 ]
 
 [project.scripts]
-text2sql = "text2sql_agent.cli:main"
+sqlwhisper = "text2sql_agent.cli:main"
+text2sql = "text2sql_agent.cli:main"          # legacy alias
 
 [dependency-groups]
 dev = [
