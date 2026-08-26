@@ -227,6 +227,13 @@ def _is_rate_limit(exc: Exception) -> bool:
         return False
 
 
+def _is_daily_quota_exhausted(exc: Exception) -> bool:
+    """Zen's FreeUsageLimitError means the ~200-request daily free pool is
+    gone (rolling 24h window -- github issues #33318/#16844). No seconds-
+    or minutes-scale retry can help; fail fast with a clear diagnosis."""
+    return "FreeUsageLimitError" in str(exc)
+
+
 # Minute-scale waits for 429 FreeUsageLimitError (per-minute quota resets
 # on the minute boundary; seconds-scale backoff never survives it).
 RATE_LIMIT_DELAYS = (20.0, 45.0)
@@ -290,6 +297,11 @@ class OpenCodeClient:
                     return resp
                 last = "empty content from model"
             except Exception as exc:                # noqa: BLE001
+                if _is_daily_quota_exhausted(exc):
+                    raise LLMError(
+                        "daily free quota exhausted (FreeUsageLimitError): "
+                        "the zen free pool refills on a rolling 24h window; "
+                        "rerun after the reset instead of retrying") from exc
                 if not _is_retryable(exc):
                     raise
                 last = exc

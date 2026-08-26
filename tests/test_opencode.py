@@ -4,7 +4,7 @@ duck-typed surface so pipeline/generator/summarizer need zero changes."""
 import pytest
 
 from text2sql_agent.config import AgentConfig
-from text2sql_agent.llm import (LLMRefusalError, LLMTruncatedError,
+from text2sql_agent.llm import (LLMError, LLMRefusalError, LLMTruncatedError,
                                 OpenCodeClient, RATE_LIMIT_DELAYS, make_client)
 
 
@@ -194,8 +194,9 @@ def test_rate_limit_uses_long_backoff(mkzen, monkeypatch):
         def create(self, **kwargs):
             self.calls += 1
             if self.calls < 3:
-                err = Exception("429 FreeUsageLimitError")
-                raise err
+                # generic per-minute 429 (NOT the daily FreeUsageLimitError,
+                # which fails fast elsewhere)
+                raise Exception("Error code: 429 - rate limit per minute")
             return _resp()
 
     sleeps = []
@@ -210,3 +211,24 @@ def test_rate_limit_uses_long_backoff(mkzen, monkeypatch):
     out = zen.generate_json(model="m", system="s", messages=[])
     assert out == {"sql": "SELECT 1"}
     assert sleeps == [RATE_LIMIT_DELAYS[0], RATE_LIMIT_DELAYS[1]]
+
+
+def test_free_usage_limit_fails_fast_without_retries(mkzen, monkeypatch):
+    """FreeUsageLimitError = daily quota gone; waiting seconds never helps
+    and across a 40-question eval it wastes hours. Raise immediately."""
+    import time as _t
+
+    class DailyLimited:
+        def create(self, **kwargs):
+            raise Exception("Error code: 429 - {'error': {'type': "
+                            "'FreeUsageLimitError', 'message': 'Rate limit "
+                            "exceeded. Please try again later.'}}")
+
+    sleeps = []
+    monkeypatch.setattr(_t, "sleep", lambda s: sleeps.append(s))
+    zen = mkzen()
+    zen._client = type("C", (), {"chat": type("Chat", (),
+                                    {"completions": DailyLimited()})()})()
+    with pytest.raises(LLMError, match="daily free quota"):
+        zen.generate_json(model="m", system="s", messages=[])
+    assert sleeps == []                      # zero backoff waits
