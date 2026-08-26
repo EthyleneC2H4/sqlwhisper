@@ -126,3 +126,23 @@ def test_eval_delegates_to_eval_runner(fake_pipeline, monkeypatch, capsys):
     rc = main(["eval", "--tag", "demo", "--limit", "5"])
     assert rc == 0
     assert calls["argv"] == ["--tag", "demo", "--limit", "5"]
+
+
+def test_eval_pace_passthrough(fake_pipeline, monkeypatch, capsys):
+    calls = {}
+
+    def fake_eval_main(argv):
+        calls["argv"] = argv
+        return 0
+
+    import sys, types
+    mod = types.ModuleType("eval.run_eval")
+    mod.main = fake_eval_main
+    pkg = types.ModuleType("eval")
+    pkg.__path__ = []
+    monkeypatch.setitem(sys.modules, "eval", pkg)
+    monkeypatch.setitem(sys.modules, "eval.run_eval", mod)
+
+    rc = main(["eval", "--pace-s", "10"])
+    assert rc == 0
+    assert calls["argv"] == ["--pace-s", "10.0"]

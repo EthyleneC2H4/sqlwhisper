@@ -88,6 +88,8 @@ def _cmd_eval(args: argparse.Namespace) -> int:
         argv += ["--limit", str(args.limit)]
     if args.dry_run:
         argv += ["--dry-run"]
+    if args.pace_s:
+        argv += ["--pace-s", str(args.pace_s)]
     return eval_main(argv)
 
 
@@ -117,6 +119,8 @@ def build_parser() -> argparse.ArgumentParser:
     p_eval.add_argument("--limit", type=int)
     p_eval.add_argument("--dry-run", action="store_true",
                         help="仅自检 gold SQL，不调用 API")
+    p_eval.add_argument("--pace-s", type=float,
+                        help="题目之间的间隔秒数（免费档 RPM 限速建议 10）")
 
     return parser
 
