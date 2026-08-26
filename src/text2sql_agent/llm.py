@@ -266,7 +266,10 @@ class OpenCodeClient:
         for i in range(attempts):
             try:
                 resp = self._client.chat.completions.create(**kwargs)
-                if (resp.choices[0].message.content or "").strip():
+                # gateway occasionally returns 200 with a null choice/message
+                choice = resp.choices[0] if getattr(resp, "choices", None) else None
+                msg = getattr(choice, "message", None)
+                if msg is not None and (msg.content or "").strip():
                     return resp
                 last = "empty content from model"
             except Exception as exc:                # noqa: BLE001

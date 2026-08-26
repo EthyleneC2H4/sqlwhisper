@@ -165,3 +165,19 @@ def test_empty_content_is_retryable(mkzen, monkeypatch):
     zen = mkzen(_resp(content=""), _resp())
     out = zen.generate_json(model="m", system="s", messages=[])
     assert out == {"sql": "SELECT 1"}
+
+
+def test_null_message_treated_as_empty_and_retried(mkzen, monkeypatch):
+    import time as _t
+    monkeypatch.setattr(_t, "sleep", lambda s: None)
+    zen = mkzen()
+
+    class NullMsgResp:                            # 200 but message is None
+        choices = [FakeChoice(None, "stop")]
+        usage = FakeUsage(10, 0)
+
+    completions = FakeCompletions([NullMsgResp(), _resp()])
+    zen._client = type("C", (), {"chat": type("Chat", (),
+                                    {"completions": completions})()})()
+    out = zen.generate_json(model="m", system="s", messages=[])
+    assert out == {"sql": "SELECT 1"}
