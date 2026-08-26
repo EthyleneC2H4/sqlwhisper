@@ -149,3 +149,24 @@ def test_no_execute_mode_returns_validated_sql_without_side_effects(env):
     assert not lines                            # no learning record either
     # summarizer never invoked -> only 1 LLM call
     assert len(llm.calls) == 1
+
+
+def test_llm_error_becomes_repairable_attempt(env):
+    """Gateway/JSON failures must consume an attempt and feed back, not
+    crash the pipeline."""
+    class FlakyScripted(ScriptedLLM):
+        def generate_json(self, **kw):
+            if len(self.calls) == 0:
+                self.calls.append({"messages": kw["messages"]})
+                self.usage.record(model="m", input_tokens=1, output_tokens=1)
+                from text2sql_agent.llm import LLMBadJSONError
+                raise LLMBadJSONError("model returned invalid JSON")
+            return super().generate_json(**kw)
+
+    cfg, _tmp = env
+    llm = FlakyScripted([_GOOD])
+    pipe = Text2SQLPipeline(cfg, client=llm, summarizer=StubSummarizer())
+    result = pipe.run("有多少位客户？")
+    assert result.status == "success"
+    assert result.total_attempts == 2
+    assert result.attempts[0].outcome == "llm_error"

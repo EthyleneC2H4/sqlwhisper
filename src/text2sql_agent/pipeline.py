@@ -16,7 +16,7 @@ from .executor import ExecResult, ExecutionFailure, ReadOnlyExecutor
 from .generator import GeneratedSQL, SQLGenerator
 from .learnings import LearningStore
 from .linking import SchemaLinker
-from .llm import make_client
+from .llm import LLMError, make_client
 from .retriever import FewShotRetriever
 from .schema import DatabaseCatalog, SchemaIntrospector, render_m_schema
 from .summarizer import AnswerSummarizer, detect_language
@@ -128,18 +128,29 @@ class Text2SQLPipeline:
         final_exec: ExecResult | None = None
 
         for attempt_no in range(1, cfg.max_total_attempts + 1):
-            if attempt_no == 1:
-                gen = self._generator().generate(
-                    question=question, schema_text=schema_text,
-                    examples=examples, glossary=glossary,
-                    language_hint=language_hint)
-            else:
-                gen = self._generator().generate_repair(
-                    question=question, schema_text=schema_text,
-                    examples=examples, glossary=glossary,
-                    language_hint=language_hint, previous_sql=last_sql or "",
-                    error_category=feedback_category or "execution_error",
-                    error_detail=feedback_detail)
+            try:
+                if attempt_no == 1:
+                    gen = self._generator().generate(
+                        question=question, schema_text=schema_text,
+                        examples=examples, glossary=glossary,
+                        language_hint=language_hint)
+                else:
+                    gen = self._generator().generate_repair(
+                        question=question, schema_text=schema_text,
+                        examples=examples, glossary=glossary,
+                        language_hint=language_hint, previous_sql=last_sql or "",
+                        error_category=feedback_category or "execution_error",
+                        error_detail=feedback_detail)
+            except LLMError as exc:
+                # gateway down / bad JSON / refusal: burn an attempt and
+                # feed back instead of crashing the whole question
+                attempts.append(AttemptRecord(attempt_no, None, "llm_error",
+                                              str(exc)[:300]))
+                feedback_category = "validation_error"
+                feedback_detail = (f"Previous response was unusable "
+                                   f"({type(exc).__name__}): {exc}")
+                continue
+            last_sql = gen.sql
             last_sql = gen.sql
 
             # ---- static validation --------------------------------------

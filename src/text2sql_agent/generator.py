@@ -10,10 +10,11 @@ from __future__ import annotations
 import json
 
 from pydantic import BaseModel, Field
+from pydantic import ValidationError as PydValidationError
 from typing_extensions import Literal
 
 from .config import AgentConfig
-from .llm import ClaudeClient
+from .llm import LLMBadJSONError
 from .retriever import Example
 
 GEN_JSON_SCHEMA: dict = {
@@ -95,8 +96,30 @@ def _user_message(schema_text: str, examples: list[Example], glossary: str,
     return "\n\n".join(parts)
 
 
+
+def _coerce_list(value):
+    """Small models emit a bare string where a list is required."""
+    if isinstance(value, str):
+        return [value] if value.strip() else []
+    return value
+
+
+def _validate_raw(raw: dict) -> GeneratedSQL:
+    """Coerce known shape slips, then validate; violations surface as
+    LLMBadJSONError so the pipeline repair loop handles them like any
+    other unusable response."""
+    if isinstance(raw, dict):
+        for key in ("assumptions", "tables_used"):
+            if key in raw:
+                raw[key] = _coerce_list(raw[key])
+    try:
+        return GeneratedSQL(**raw)
+    except PydValidationError as exc:
+        raise LLMBadJSONError(f"schema violation: {exc}") from exc
+
+
 class SQLGenerator:
-    def __init__(self, client: ClaudeClient, config: AgentConfig):
+    def __init__(self, client, config: AgentConfig):
         self.client = client
         self.config = config
 
@@ -113,7 +136,7 @@ class SQLGenerator:
         messages = self._messages(schema_text, examples, glossary,
                                   question, language_hint)
         raw = self._call(messages)
-        return GeneratedSQL(**raw)
+        return _validate_raw(raw)
 
     def generate_repair(self, *, question: str, schema_text: str,
                         examples: list[Example], glossary: str,
@@ -134,7 +157,7 @@ class SQLGenerator:
         )
         messages.append({"role": "user", "content": feedback})
         raw = self._call(messages)
-        return GeneratedSQL(**raw)
+        return _validate_raw(raw)
 
     def _call(self, messages: list[dict]) -> dict:
         cfg = self.config

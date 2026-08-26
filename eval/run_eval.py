@@ -239,7 +239,18 @@ def main(argv: list[str] | None = None) -> int:
     for i, q in enumerate(questions, 1):
         before = pipeline._usage_snapshot()
         t0 = time.monotonic()
-        run = pipeline.run(q["question"])
+        try:
+            run = pipeline.run(q["question"])
+        except Exception as exc:                            # noqa: BLE001
+            # one catastrophic question must not kill the whole suite
+            results.append(QuestionResult(
+                id=q["id"], lang=q["lang"], difficulty=q["difficulty"],
+                status="execution_failed", attempts=0,
+                latency_s=round(time.monotonic() - t0, 2),
+                tokens=0, cost_usd=0.0, sql=None, error=str(exc)[:200],
+                detail=f"unhandled: {type(exc).__name__}"))
+            print(f"[{i:>2}/{len(questions)}] {q['id']:<14} crashed: {exc}")
+            continue
         latency = time.monotonic() - t0
         after = pipeline._usage_snapshot()
         delta_tokens = after.get("total_tokens", 0) - before.get("total_tokens", 0)

@@ -99,3 +99,13 @@ def test_confidence_enum_enforced():
 def test_generated_defaults():
     g = GeneratedSQL(sql="SELECT 1", confidence="low")
     assert g.assumptions == [] and g.tables_used == []
+
+
+def test_string_assumptions_coerced_to_list():
+    """Small models sometimes return a bare string for list fields."""
+    llm = ScriptedLLM([{"sql": "SELECT 1", "confidence": "high",
+                        "assumptions": "only one filter applied",
+                        "tables_used": ["customers"]}])
+    out = _gen(llm).generate(question="q", schema_text="s",
+                             examples=[], glossary="", language_hint="zh")
+    assert out.assumptions == ["only one filter applied"]
