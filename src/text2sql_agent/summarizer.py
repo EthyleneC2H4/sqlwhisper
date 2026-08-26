@@ -43,6 +43,22 @@ def _fmt(value) -> str:
     return str(value)
 
 
+def local_fallback_answer(result: ExecResult, *, lang: str) -> str:
+    """Deterministic zero-LLM answer used when the polishing call fails --
+    the query already ran, so its data must still reach the user."""
+    head = (f"查询成功执行，返回 {result.row_count} 行结果。"
+            f"（自动摘要暂不可用，以下为原始结果）"
+            if lang == "zh" else
+            f"The query executed and returned {result.row_count} row(s). "
+            f"(Summary unavailable; raw result below)")
+    shown = min(len(result.rows), MAX_DISPLAY_ROWS)
+    note = ""
+    if shown < len(result.rows):
+        note = (f"\n（仅展示前 {shown} 行）" if lang == "zh"
+                else f"\n(showing first {shown} rows)")
+    return f"{head}{note}\n{_render_table(result)}"
+
+
 class AnswerSummarizer:
     def __init__(self, client: ClaudeClient, config: AgentConfig):
         self.client = client

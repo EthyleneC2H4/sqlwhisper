@@ -170,3 +170,34 @@ def test_llm_error_becomes_repairable_attempt(env):
     assert result.status == "success"
     assert result.total_attempts == 2
     assert result.attempts[0].outcome == "llm_error"
+
+
+class ExplodingSummarizer:
+    """The real summarizer can raise LLMError on the flaky free tier."""
+
+    def __init__(self, client=None, config=None):
+        pass
+
+    def summarize(self, *, question, exec_result, sql):
+        from text2sql_agent.llm import LLMError
+        raise LLMError("request failed after 3 attempts: 503")
+
+
+def test_summarizer_llm_error_degrades_to_local_fallback(env):
+    """A successful execution must never become a crashed run just because
+    the answer-polishing call failed -- fall back to a deterministic render."""
+    pipe, _llm = _pipeline(env, [_GOOD])
+    pipe.summarizer = ExplodingSummarizer()
+    result = pipe.run("有多少位客户？")
+
+    assert result.status == "success"
+    assert result.rows and result.rows[0][0] == 200
+    assert "200" in result.answer            # fallback cites the actual data
+
+
+def test_no_execute_english_question_gets_english_answer(env):
+    cfg, _tmp = env
+    pipe, _llm = _pipeline(env, [_GOOD])
+    result = pipe.run("How many customers are there?", execute=False)
+    assert result.status == "success"
+    assert "validated" in result.answer.lower()

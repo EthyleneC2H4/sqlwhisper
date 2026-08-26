@@ -119,11 +119,18 @@ uv run python -m eval.run_eval --dry-run
 
 # 完整基线（真实 API，40 题 × ≤3 次尝试）
 uv run text2sql eval --tag baseline --out eval/EVALUATION.md
+
+# 免费档限速环境：题目间加间隔，429 自动等待分钟级退避
+uv run text2sql eval --tag baseline --pace-s 10
 ```
 
 协议采用**执行比对而非字符串比对**：浮点规范化（`1.0 == 1.00 == 1`）、多重集语义
 （题目声明 `requires_order` 时才比对顺序）、gold 先行自检且 authoring bug 整体
 fail-fast。报告含环境面板、总分面板、难度×语言交叉表与逐题失败剖析。
+
+> 免费档注意：OpenCode Zen 免费 RPM 配额按分钟重置。客户端对 429 使用分钟级退避
+> （20s/45s），评测建议 `--pace-s 10`；否则配额耗尽后所有题目将以 llm_error 失败，
+> 测得的是限速行为而非模型能力。
 
 ## 设计决策（详见 PLAN.md / research/）
 

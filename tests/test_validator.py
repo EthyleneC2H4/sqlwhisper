@@ -168,3 +168,37 @@ def test_rejects_bogus_column_from_derived_table(catalog):
     with pytest.raises(ValidationError, match="unknown column 'nope'"):
         _validate(catalog,
                   "SELECT nope FROM (SELECT name FROM customers) ")
+
+
+def test_accepts_top_level_union_all(catalog):
+    sql = ("SELECT name FROM customers WHERE segment = 'vip' "
+           "UNION ALL SELECT name FROM customers WHERE segment = 'plus'")
+    parsed = validate_sql(sql, catalog)
+    assert "UNION" in parsed.sql.upper()
+
+
+def test_accepts_cte_referenced_with_alias(catalog):
+    sql = ("WITH vip AS (SELECT customer_id, name FROM customers) "
+           "SELECT v.customer_id FROM vip AS v")
+    validate_sql(sql, catalog)
+
+
+def test_rejects_bogus_column_qualified_by_cte_alias(catalog):
+    sql = ("WITH vip AS (SELECT customer_id FROM customers) "
+           "SELECT v.nope FROM vip AS v")
+    with pytest.raises(ValidationError, match="nope"):
+        validate_sql(sql, catalog)
+
+
+def test_rejects_bogus_column_qualified_by_cte_name(catalog):
+    sql = ("WITH vip AS (SELECT customer_id FROM customers) "
+           "SELECT vip.nope FROM vip")
+    with pytest.raises(ValidationError, match="nope"):
+        validate_sql(sql, catalog)
+
+
+def test_accepts_compound_select_as_derived_table(catalog):
+    sql = ("SELECT t.customer_id FROM ("
+           "SELECT customer_id FROM customers "
+           "UNION ALL SELECT customer_id FROM orders) AS t")
+    validate_sql(sql, catalog)

@@ -119,3 +119,34 @@ def test_missing_fields_get_honest_defaults():
                              examples=[], glossary="", language_hint="zh")
     assert out.confidence == "low"          # unreported -> low, drives repair policy
     assert out.assumptions == [] and out.tables_used == []
+
+
+def test_non_object_json_raises_repairable_error():
+    """A JSON array/string parses fine but isn't a response object; it must
+    surface as LLMBadJSONError (repairable) instead of leaking TypeError."""
+    from text2sql_agent.llm import LLMBadJSONError
+
+    llm = ScriptedLLM(['["not", "an", "object"]'])
+    with pytest.raises(LLMBadJSONError):
+        _gen(llm).generate(question="q", schema_text="s",
+                           examples=[], glossary="", language_hint="zh")
+
+
+def test_response_error_is_a_known_repair_category():
+    from text2sql_agent.generator import REPAIR_HINTS
+    assert "response_error" in REPAIR_HINTS
+
+
+def test_repair_omits_assistant_turn_when_no_previous_sql():
+    """An llm_error on attempt 1 has no previous SQL; fabricating an empty
+    assistant turn plus validation hint lies to the model about history."""
+    llm = ScriptedLLM([{"sql": "SELECT 1", "confidence": "low",
+                        "assumptions": [], "tables_used": []}])
+    _gen(llm).generate_repair(
+        question="q", schema_text=SCHEMA_TEXT, examples=[], glossary="",
+        language_hint="zh", previous_sql="",
+        error_category="response_error",
+        error_detail="Previous response was unusable (LLMBadJSONError): x")
+    msgs = llm.calls[-1]["messages"]
+    assert all(m["role"] != "assistant" for m in msgs)
+    assert "response_error" in msgs[-1]["content"]

@@ -175,6 +175,33 @@ def _load_questions(path: Path, limit: int | None) -> list[dict]:
     return questions[:limit] if limit else questions
 
 
+REQUIRED_KEYS = ("id", "lang", "difficulty", "question", "gold_sql",
+                 "requires_order")
+
+
+def _question_bugs(questions: list[dict]) -> list[str]:
+    """Structural authoring checks run BEFORE any API spend."""
+    bugs: list[str] = []
+    seen: set[str] = set()
+    for q in questions:
+        for key in REQUIRED_KEYS:
+            if key not in q:
+                bugs.append(f"AUTHORING BUG [{q.get('id', '?')}]: "
+                            f"missing required key '{key}'")
+        qid = str(q.get("id"))
+        if qid in seen:
+            bugs.append(f"AUTHORING BUG [{qid}]: duplicate question id "
+                        f"(later gold silently wins -- refusing to run)")
+        seen.add(qid)
+        if q.get("lang") not in LANGS:
+            bugs.append(f"AUTHORING BUG [{qid}]: unknown lang {q.get('lang')!r} "
+                        f"(would vanish from by_lang buckets)")
+        if q.get("difficulty") not in DIFFICULTIES:
+            bugs.append(f"AUTHORING BUG [{qid}]: unknown difficulty "
+                        f"{q.get('difficulty')!r}")
+    return bugs
+
+
 def _gold_outputs(questions, catalog, executor):
     """Execute every gold once; returns {id: rows}. Authoring bugs fail fast."""
     bugs = []
@@ -215,6 +242,12 @@ def main(argv: list[str] | None = None) -> int:
                                 timeout_s=config.query_timeout_s)
     questions = _load_questions(Path(args.eval_set), args.limit)
 
+    bugs = _question_bugs(questions)
+    if bugs:
+        print("\n".join(bugs))
+        print(f"题目结构自检失败 {len(bugs)} 处 —— 先修复评测集再运行。")
+        return 1
+
     gold_rows, bugs = _gold_outputs(questions, catalog, executor)
     if bugs:
         print("\n".join(bugs))
@@ -251,14 +284,21 @@ def main(argv: list[str] | None = None) -> int:
         try:
             run = pipeline.run(q["question"])
         except Exception as exc:                            # noqa: BLE001
-            # one catastrophic question must not kill the whole suite
+            # one catastrophic question must not kill the whole suite;
+            # still account for its real spend and keep the pace rhythm
+            after = pipeline._usage_snapshot()
             results.append(QuestionResult(
                 id=q["id"], lang=q["lang"], difficulty=q["difficulty"],
                 status="execution_failed", attempts=0,
                 latency_s=round(time.monotonic() - t0, 2),
-                tokens=0, cost_usd=0.0, sql=None, error=str(exc)[:200],
+                tokens=int(after.get("total_tokens", 0)
+                           - before.get("total_tokens", 0)),
+                cost_usd=after.get("cost_usd", 0.0) - before.get("cost_usd", 0.0),
+                sql=None, error=str(exc)[:200],
                 detail=f"unhandled: {type(exc).__name__}"))
             print(f"[{i:>2}/{len(questions)}] {q['id']:<14} crashed: {exc}")
+            if args.pace_s and i < len(questions):
+                time.sleep(args.pace_s)
             continue
         latency = time.monotonic() - t0
         after = pipeline._usage_snapshot()

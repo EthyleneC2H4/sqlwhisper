@@ -6,8 +6,9 @@ LIMIT enforcement. Execution additionally runs behind a read-only
 connection + SQLite authorizer (defense in depth).
 
 Identifier resolution mirrors SQLite's own rules so valid SQL is never
-rejected here: CTE outputs, derived-table (subquery source) outputs, and
-output aliases referenced from GROUP BY / HAVING / ORDER BY are all legal.
+rejected here: CTE outputs (incl. aliased references), derived-table
+(subquery source) outputs, compound SELECTs (UNION et al.), and output
+aliases referenced from GROUP BY / HAVING / ORDER BY are all legal.
 """
 
 from __future__ import annotations
@@ -49,17 +50,32 @@ def _in_alias_context(column: exp.Column) -> bool:
     return False
 
 
-def _output_names(select_node) -> set[str]:
-    """Lowercased output column names a scope exposes (aliases or plain cols)."""
+def _output_names(select_node) -> set[str] | None:
+    """Lowercased output column names a scope exposes (aliases or plain cols).
+    None when the projections include a bare/star select -- the exposed
+    columns can't be inferred, so callers must stay lenient."""
     out: set[str] = set()
     for proj in getattr(select_node, "expressions", []) or []:
+        if isinstance(proj, exp.Star):
+            return None               # bare SELECT * -> truly opaque
         try:
             name = proj.alias_or_name.lower()
-        except Exception:       # noqa: BLE001 - defensive on odd projections
+        except Exception:       # noqa: BLE001 - skip odd projections only
             continue
-        if name and name != "*":
-            out.add(name)
+        if not name or name == "*":   # e.g. unaliased COUNT(*)
+            continue
+        out.add(name)
     return out
+
+
+def _scope_outputs(node) -> set[str] | None:
+    """Outputs of a scope body; compounds (UNION etc.) take the left arm's
+    names, matching SQLite's column-naming rule."""
+    if node is None:
+        return set()
+    if isinstance(node, exp.SetOperation):
+        return _scope_outputs(node.this)
+    return _output_names(node)
 
 
 def validate_sql(sql: str, catalog: DatabaseCatalog, *, always_limit: bool = True,
@@ -85,7 +101,7 @@ def validate_sql(sql: str, catalog: DatabaseCatalog, *, always_limit: bool = Tru
         exp.Insert, exp.Update, exp.Delete, exp.Create, exp.Drop,
         exp.Alter, exp.Attach, exp.Detach, exp.Pragma, exp.Command,
     )
-    if not isinstance(tree, exp.Select):
+    if not isinstance(tree, (exp.Select, exp.SetOperation)):
         if isinstance(tree, forbidden_types):
             raise ValidationError(
                 f"only SELECT statements are allowed, got {type(tree).__name__}",
@@ -95,40 +111,50 @@ def validate_sql(sql: str, catalog: DatabaseCatalog, *, always_limit: bool = Tru
             f"unrecognized SQL statement: {str(tree)[:120]}",
             category="syntax",
         )
-    if tree.args.get("into") is not None:
+    if isinstance(tree, exp.Select) and tree.args.get("into") is not None:
         raise ValidationError("SELECT ... INTO is not allowed", category="forbidden")
 
     # Scope inventory ---------------------------------------------------------
     #   cte_names          local "tables" defined by WITH
-    #   cte_outputs        columns those CTEs expose
-    #   derived_by_alias   subquery-source alias -> exposed columns
+    #   cte_output_map     CTE name -> exposed columns (None = opaque/star)
+    #   derived_by_alias   subquery-source alias -> exposed columns (None = star)
     #   all_output_aliases every SELECT scope's output names (SQLite allows
     #                      these in GROUP BY / HAVING / ORDER BY)
     cte_names: set[str] = set()
-    cte_outputs: set[str] = set()
+    cte_output_map: dict[str, set[str] | None] = {}
     for cte in tree.find_all(exp.CTE):
-        cte_names.add(cte.alias.lower())
-        cte_outputs |= _output_names(cte.this)
+        name = cte.alias.lower()
+        cte_names.add(name)
+        cte_output_map[name] = _scope_outputs(cte.this)
+    cte_outputs: set[str] = {c for outs in cte_output_map.values()
+                             if outs for c in outs}
 
-    derived_by_alias: dict[str, set[str]] = {}
+    derived_by_alias: dict[str, set[str] | None] = {}
     derived_flat: set[str] = set()
     for sub in tree.find_all(exp.Subquery):
-        outputs = _output_names(sub.this) if isinstance(sub.this, exp.Select) else set()
-        derived_flat |= outputs
+        is_query_body = isinstance(sub.this, (exp.Select, exp.SetOperation))
+        outputs = _scope_outputs(sub.this) if is_query_body else None
+        if outputs:
+            derived_flat |= outputs
         if sub.alias:
             derived_by_alias[sub.alias.lower()] = outputs
 
     all_output_aliases: set[str] = set()
     for sel in tree.find_all(exp.Select):
-        all_output_aliases |= _output_names(sel)
+        outs = _output_names(sel)
+        if outs:
+            all_output_aliases |= outs
 
     # 4. identifier whitelist --------------------------------------------------
     alias_to_table: dict[str, str] = {}
+    alias_to_cte: dict[str, str] = {}       # effective ref -> CTE name
     real_tables: set[str] = set()
     for t in tree.find_all(exp.Table):
         name = t.name
         lname = name.lower()
         if lname in cte_names:
+            # FROM vip AS v -- both 'vip' and 'v' resolve to the CTE
+            alias_to_cte[(t.alias or t.name).lower()] = lname
             continue
         if lname not in whitelist:
             raise ValidationError(
@@ -150,10 +176,19 @@ def validate_sql(sql: str, catalog: DatabaseCatalog, *, always_limit: bool = Tru
         seen_cols.add(cname)
         ref = (c.table or "").lower()
         if ref:
-            if ref in cte_names:
-                continue  # CTE outputs already vetted above
+            cte_name = alias_to_cte.get(ref) or (ref if ref in cte_names else None)
+            if cte_name is not None:
+                outs = cte_output_map.get(cte_name)
+                if outs is not None and cname not in outs:
+                    raise ValidationError(
+                        f"unknown column '{c.table}.{c.name}' "
+                        f"(not produced by CTE '{cte_name}')",
+                        category="unknown_identifier",
+                    )
+                continue
             if ref in derived_by_alias:
-                if cname not in derived_by_alias[ref]:
+                outs = derived_by_alias[ref]
+                if outs is not None and cname not in outs:
                     raise ValidationError(
                         f"unknown column '{c.table}.{c.name}' "
                         f"(not produced by subquery '{c.table}')",

@@ -70,6 +70,11 @@ REPAIR_HINTS = {
         "filters are too strict or JOIN keys are wrong; consider whether the "
         "business terms need different mapping."
     ),
+    "response_error": (
+        "Your previous response was unusable (invalid JSON, wrong shape, "
+        "truncated, or a refusal). Output complete, valid JSON matching the "
+        "requested schema, with all required fields."
+    ),
 }
 
 
@@ -108,16 +113,20 @@ def _validate_raw(raw: dict) -> GeneratedSQL:
     """Coerce known shape slips, then validate; violations surface as
     LLMBadJSONError so the pipeline repair loop handles them like any
     other unusable response."""
-    if isinstance(raw, dict):
-        # zen's "strict" json_schema is best-effort: some responses carry
-        # only {"sql": ...}. Fill honest defaults instead of burning an
-        # attempt -- an unreported confidence IS low confidence.
-        raw.setdefault("assumptions", [])
-        raw.setdefault("tables_used", [])
-        if not raw.get("confidence"):
-            raw["confidence"] = "low"
-        for key in ("assumptions", "tables_used"):
-            raw[key] = _coerce_list(raw[key])
+    if not isinstance(raw, dict):
+        # valid JSON, wrong type ([...] or "..." or null) -- repairable,
+        # whereas letting it reach GeneratedSQL(**raw) leaks a TypeError
+        raise LLMBadJSONError(
+            f"response is {type(raw).__name__}, expected object: {str(raw)[:120]!r}")
+    # zen's "strict" json_schema is best-effort: some responses carry
+    # only {"sql": ...}. Fill honest defaults instead of burning an
+    # attempt -- an unreported confidence IS low confidence.
+    raw.setdefault("assumptions", [])
+    raw.setdefault("tables_used", [])
+    if not raw.get("confidence"):
+        raw["confidence"] = "low"
+    for key in ("assumptions", "tables_used"):
+        raw[key] = _coerce_list(raw[key])
     try:
         return GeneratedSQL(**raw)
     except PydValidationError as exc:
@@ -150,14 +159,17 @@ class SQLGenerator:
                         error_category: str, error_detail: str) -> GeneratedSQL:
         messages = self._messages(schema_text, examples, glossary,
                                   question, language_hint)
-        messages.append({
-            "role": "assistant",
-            "content": json.dumps({"sql": previous_sql}, ensure_ascii=False),
-        })
+        if previous_sql.strip():
+            # only present history; an llm_error on attempt 1 has none, and
+            # fabricating an empty assistant turn would lie about provenance
+            messages.append({
+                "role": "assistant",
+                "content": json.dumps({"sql": previous_sql}, ensure_ascii=False),
+            })
         hint = REPAIR_HINTS.get(error_category, REPAIR_HINTS["execution_error"])
         feedback = (
-            f"【上次生成的 SQL】\n{previous_sql}\n\n"
-            f"【校验/执行结果】\n类别: {error_category}\n"
+            (f"【上次生成的 SQL】\n{previous_sql}\n\n" if previous_sql.strip() else "")
+            + f"【校验/执行结果】\n类别: {error_category}\n"
             f"信息（原文）:\n{error_detail}\n\n"
             f"【要求】{hint} 分析原因后输出修正后的 SQL。"
         )

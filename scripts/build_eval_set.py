@@ -86,13 +86,18 @@ def scenarios():
          "LEFT JOIN orders o ON o.customer_id = c.customer_id "
          "WHERE o.order_id IS NULL"),
 
-        ("mod-05", "moderate", ["scalar_subquery"], False, None,
-         "哪些订单的金额高于全部订单的平均金额？列出订单 ID 和金额。",
-         "Which orders have a higher total amount than the average order? "
-         "List order ID and amount.",
+        # NOTE: originally listed ALL above-average orders (295 of 800 rows),
+        # which can never pass under max_rows=200 LIMIT injection -- a
+        # top-10 phrasing keeps the scalar-subquery feature deterministic.
+        ("mod-05", "moderate", ["scalar_subquery"], True, None,
+         "列出金额高于全部订单平均金额的前 10 笔订单（按金额从高到低排序），"
+         "显示订单 ID 和金额。",
+         "List the top 10 orders whose total amount exceeds the average order "
+         "amount, ordered from highest to lowest. Show order ID and amount.",
          "SELECT order_id, ROUND(total_amount, 2) AS total_amount "
          "FROM orders "
-         "WHERE total_amount > (SELECT AVG(total_amount) FROM orders)"),
+         "WHERE total_amount > (SELECT AVG(total_amount) FROM orders) "
+         "ORDER BY total_amount DESC, order_id ASC LIMIT 10"),
 
         ("mod-06", "moderate", ["in_subquery"], False, None,
          "买过图书类目商品的客户共有多少位？",

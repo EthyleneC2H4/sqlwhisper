@@ -19,7 +19,8 @@ from .linking import SchemaLinker
 from .llm import LLMError, make_client
 from .retriever import FewShotRetriever
 from .schema import DatabaseCatalog, SchemaIntrospector, render_m_schema
-from .summarizer import AnswerSummarizer, detect_language
+from .summarizer import (AnswerSummarizer, detect_language,
+                         local_fallback_answer)
 from .validator import ValidationError, validate_sql
 
 
@@ -146,7 +147,7 @@ class Text2SQLPipeline:
                 # feed back instead of crashing the whole question
                 attempts.append(AttemptRecord(attempt_no, None, "llm_error",
                                               str(exc)[:300]))
-                feedback_category = "validation_error"
+                feedback_category = "response_error"
                 feedback_detail = (f"Previous response was unusable "
                                    f"({type(exc).__name__}): {exc}")
                 continue
@@ -167,9 +168,12 @@ class Text2SQLPipeline:
                 # --no-execute debug mode: validated SQL only, no side effects
                 attempts.append(AttemptRecord(attempt_no, parsed.sql,
                                               "success", "execution skipped"))
+                answer = (f"SQL 已生成并通过静态校验（未执行）：\n{parsed.sql}"
+                          if language_hint == "zh" else
+                          f"SQL generated and statically validated "
+                          f"(not executed):\n{parsed.sql}")
                 return PipelineResult(
-                    status="success", question=question,
-                    answer=f"SQL 已生成并通过静态校验（未执行）：\n{parsed.sql}",
+                    status="success", question=question, answer=answer,
                     sql=parsed.sql, attempts=attempts,
                     total_attempts=attempt_no,
                     elapsed_s=round(time.monotonic() - start, 3),
@@ -211,8 +215,14 @@ class Text2SQLPipeline:
             final_gen, final_exec = gen, exec_result
 
             self.learnings.record_success(question, parsed.sql)
-            answer = self._summarizer().summarize(
-                question=question, exec_result=exec_result, sql=parsed.sql)
+            try:
+                answer = self._summarizer().summarize(
+                    question=question, exec_result=exec_result, sql=parsed.sql)
+            except LLMError:
+                # the SQL already ran; a flaky polishing call must never
+                # turn a successful execution into a crashed question
+                answer = local_fallback_answer(exec_result,
+                                               lang=language_hint)
             return PipelineResult(
                 status="success", question=question, answer=answer,
                 sql=parsed.sql, columns=exec_result.columns,

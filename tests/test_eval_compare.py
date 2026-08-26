@@ -127,3 +127,41 @@ def test_dry_run_catches_authoring_bug(tmp_path, monkeypatch, capsys):
     rc = main(["--eval-set", str(eval_set), "--dry-run"])
     assert rc == 1
     assert "AUTHORING BUG" in capsys.readouterr().out
+
+
+def _one_q(**over):
+    import json
+    q = {"id": "zh-x1", "lang": "zh", "difficulty": "simple",
+         "features": [], "requires_order": False,
+         "question": "q", "gold_sql": "SELECT COUNT(*) FROM customers",
+         "parallel_to": None}
+    q.update(over)
+    return json.dumps(q)
+
+
+def test_precheck_rejects_duplicate_ids(tmp_path, monkeypatch, capsys):
+    from text2sql_agent.sample_db import build_db
+    eval_set = tmp_path / "dup.jsonl"
+    eval_set.write_text(_one_q() + "\n" + _one_q() + "\n", encoding="utf-8")
+    db = tmp_path / "db.sqlite"
+    build_db(db)
+    monkeypatch.setenv("TEXT2SQL_DB_PATH", str(db))
+    rc = main(["--eval-set", str(eval_set), "--dry-run"])
+    assert rc == 1
+    assert "duplicate" in capsys.readouterr().out.lower()
+
+
+def test_precheck_rejects_missing_required_keys(tmp_path, monkeypatch, capsys):
+    """A malformed record must fail fast BEFORE any API spend."""
+    import json
+    from text2sql_agent.sample_db import build_db
+    bad = json.loads(_one_q())
+    del bad["requires_order"]
+    eval_set = tmp_path / "bad.jsonl"
+    eval_set.write_text(json.dumps(bad) + "\n", encoding="utf-8")
+    db = tmp_path / "db.sqlite"
+    build_db(db)
+    monkeypatch.setenv("TEXT2SQL_DB_PATH", str(db))
+    rc = main(["--eval-set", str(eval_set), "--dry-run"])
+    assert rc == 1
+    assert "requires_order" in capsys.readouterr().out
