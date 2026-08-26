@@ -16,7 +16,7 @@ from .executor import ExecResult, ExecutionFailure, ReadOnlyExecutor
 from .generator import GeneratedSQL, SQLGenerator
 from .learnings import LearningStore
 from .linking import SchemaLinker
-from .llm import ClaudeClient
+from .llm import make_client
 from .retriever import FewShotRetriever
 from .schema import DatabaseCatalog, SchemaIntrospector, render_m_schema
 from .summarizer import AnswerSummarizer, detect_language
@@ -76,7 +76,7 @@ class Text2SQLPipeline:
     # ------------------------------------------------------------ components
     def _ensure_client(self):
         if self.client is None:
-            self.client = ClaudeClient()
+            self.client = make_client(self.config)
         return self.client
 
     def catalog(self) -> DatabaseCatalog:

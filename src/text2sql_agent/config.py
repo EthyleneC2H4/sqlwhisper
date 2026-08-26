@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import os
 from pathlib import Path
-from typing import Mapping
+from typing import Literal, Mapping
 
 from pydantic import BaseModel, Field
 
@@ -31,6 +31,13 @@ def has_api_key() -> bool:
     return bool(os.getenv("ANTHROPIC_API_KEY"))
 
 
+def has_provider_key(provider: str) -> bool:
+    """Key check matching the selected backend."""
+    if provider == "opencode":
+        return bool(os.getenv("OPENCODE_API_KEY"))
+    return has_api_key()
+
+
 class AgentConfig(BaseModel):
     """Central configuration for the Text2SQL pipeline."""
 
@@ -40,6 +47,11 @@ class AgentConfig(BaseModel):
     glossary_path: Path = Path("data/glossary.md")
     few_shot_path: Path = Path("data/few_shot.jsonl")
     learnings_path: Path = Path("data/learnings.jsonl")
+
+    # Backend selection: "anthropic" (default) or "opencode" (OpenAI-
+    # compatible free-tier gateway; key in OPENCODE_API_KEY).
+    provider: Literal["anthropic", "opencode"] = "anthropic"
+    opencode_base_url: str = "https://opencode.ai/zen/v1"
 
     # Models (see research/05; main generation quality-first, fast model for light stages)
     main_model: str = "claude-opus-5"
@@ -67,6 +79,8 @@ class AgentConfig(BaseModel):
         src = dict(os.environ if env is None else env)
         data: dict = {}
         mapping = {
+            "TEXT2SQL_PROVIDER": "provider",
+            "TEXT2SQL_OPENCODE_BASE_URL": "opencode_base_url",
             "TEXT2SQL_MAIN_MODEL": "main_model",
             "TEXT2SQL_FAST_MODEL": "fast_model",
             "TEXT2SQL_DB_PATH": "db_path",

@@ -43,7 +43,8 @@ class ExplodingPipeline(FakePipeline):
 
 @pytest.fixture(autouse=True)
 def fake_api_key(monkeypatch):
-    monkeypatch.setattr("text2sql_agent.cli.has_api_key", lambda: True)
+    monkeypatch.setattr("text2sql_agent.cli.has_provider_key",
+                        lambda provider: True)
 
 
 @pytest.fixture()

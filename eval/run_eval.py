@@ -16,7 +16,7 @@ import time
 from dataclasses import dataclass
 from pathlib import Path
 
-from text2sql_agent.config import AgentConfig, has_api_key
+from text2sql_agent.config import AgentConfig, has_provider_key
 from text2sql_agent.executor import ExecutionFailure, ReadOnlyExecutor
 from text2sql_agent.pipeline import Text2SQLPipeline
 from text2sql_agent.schema import SchemaIntrospector
@@ -222,8 +222,9 @@ def main(argv: list[str] | None = None) -> int:
         print(f"gold 自检通过：{len(gold_rows)}/{len(questions)} 条全部可执行。")
         return 0
 
-    if not has_api_key():
-        print("error: 未检测到 ANTHROPIC_API_KEY", file=sys.stderr)
+    if not has_provider_key(config.provider):
+        print("error: 未检测到 API 密钥（ANTHROPIC_API_KEY 或 OPENCODE_API_KEY）",
+              file=sys.stderr)
         return 1
 
     est_calls = len(questions) * 2

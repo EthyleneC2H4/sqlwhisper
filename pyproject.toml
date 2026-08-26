@@ -5,6 +5,7 @@ description = "Production-grade Text2SQL agent: NL -> validated read-only SQL ->
 requires-python = ">=3.10"
 dependencies = [
     "anthropic>=1.0.0",
+    "openai>=3.3.1",
     "pydantic>=2.13.4",
     "sqlglot>=30.17.0",
 ]

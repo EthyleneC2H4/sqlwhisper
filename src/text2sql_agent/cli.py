@@ -8,7 +8,7 @@ import json
 import sys
 from pathlib import Path
 
-from .config import AgentConfig, has_api_key
+from .config import AgentConfig, has_provider_key
 from .pipeline import PipelineResult, Text2SQLPipeline
 
 
@@ -26,12 +26,12 @@ def _format_result(res: PipelineResult) -> str:
 
 
 def _cmd_ask(args: argparse.Namespace) -> int:
-    if not has_api_key():
-        print("error: 未检测到 ANTHROPIC_API_KEY（可在 .env 中配置，参见 .env.example）",
-              file=sys.stderr)
+    config = AgentConfig.load()
+    if not has_provider_key(config.provider):
+        print("error: 未检测到 API 密钥（ANTHROPIC_API_KEY 或 OPENCODE_API_KEY，"
+              "参见 .env.example）", file=sys.stderr)
         return 1
 
-    config = AgentConfig.load()
     if args.db:
         config.db_path = Path(args.db)
 

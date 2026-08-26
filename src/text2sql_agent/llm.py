@@ -1,19 +1,24 @@
-"""Anthropic SDK wrapper: structured JSON generation, caching, usage ledger.
+"""LLM backends: Anthropic (default) and OpenCode Zen (OpenAI-compatible).
 
-All request shapes here were verified against the installed `anthropic` 1.x
-SDK (messages.create / messages.stream signatures, OutputConfigParam,
-ThinkingConfigAdaptiveParam, Usage fields) -- see research/05 for rationale.
+Both clients expose the same duck-typed surface -- generate_json /
+generate_text / usage ledger -- so pipeline, generator, and summarizer are
+provider-agnostic. All request shapes for the Anthropic path were verified
+against the installed `anthropic` 1.x SDK; the Zen path uses the official
+`openai` SDK against an OpenAI-compatible endpoint.
 """
 
 from __future__ import annotations
 
 import json
 import logging
+import os
 from dataclasses import dataclass, field
 
 import anthropic
 
 logger = logging.getLogger(__name__)
+
+OPENCODE_DEFAULT_BASE_URL = "https://opencode.ai/zen/v1"
 
 # model -> (input $/MTok, output $/MTok); cache reads billed at 0.1x input,
 # cache writes (5m TTL) at 1.25x input.
@@ -93,6 +98,8 @@ class UsageLedger:
             "calls": self.calls,
             "input_tokens": self.input_tokens,
             "output_tokens": self.output_tokens,
+            "total_tokens": self.input_tokens + self.output_tokens
+                            + self.cache_read_tokens + self.cache_creation_tokens,
             "cache_read_tokens": self.cache_read_tokens,
             "cache_creation_tokens": self.cache_creation_tokens,
             "cost_usd": round(self._cost_usd, 6),
@@ -192,3 +199,118 @@ class ClaudeClient:
             if getattr(block, "type", None) == "text"
         ]
         return "".join(parts)
+
+
+def _is_retryable(exc: Exception) -> bool:
+    """Transient zen-gateway failures worth a second try."""
+    try:
+        import openai
+    except ImportError:                         # pragma: no cover
+        return False
+    return isinstance(exc, (
+        openai.InternalServerError,             # 5xx incl. upstream flakes
+        openai.RateLimitError,
+        openai.APITimeoutError,
+        openai.APIConnectionError,
+    ))
+
+
+class OpenCodeClient:
+    """OpenAI-compatible backend (opencode zen free tier).
+
+    Accepts the ClaudeClient keyword surface unchanged: `thinking`,
+    `effort`, and `cache_system` are accepted and ignored -- zen models
+    expose reasoning separately and bill nothing on this tier.
+    """
+
+    def __init__(self, base_url: str | None = None, api_key: str | None = None,
+                 client=None):
+        import openai                       # lazy: optional provider dep
+        self.usage = UsageLedger()
+        if client is not None:
+            self._client = client
+        else:
+            self._client = openai.OpenAI(
+                base_url=base_url or os.getenv(
+                    "TEXT2SQL_OPENCODE_BASE_URL", OPENCODE_DEFAULT_BASE_URL),
+                api_key=api_key or os.getenv("OPENCODE_API_KEY", ""),
+            )
+
+    # ------------------------------------------------------------------ #
+    def generate_json(self, *, model: str, system: str,
+                      messages: list[dict], json_schema: dict | None = None,
+                      max_tokens: int = 4096, thinking: bool = True,
+                      effort: str | None = None,
+                      cache_system: bool = True) -> dict:
+        text = self._complete(model=model, system=system, messages=messages,
+                              max_tokens=max_tokens, json_schema=json_schema)
+        try:
+            return json.loads(_strip_fences(text))
+        except json.JSONDecodeError as exc:
+            raise LLMBadJSONError(f"model returned invalid JSON: {exc}: {text[:200]!r}") from exc
+
+    def generate_text(self, *, model: str, system: str,
+                      messages: list[dict], max_tokens: int = 2048,
+                      effort: str | None = None,
+                      cache_system: bool = True) -> str:
+        return self._complete(model=model, system=system, messages=messages,
+                              max_tokens=max_tokens, json_schema=None)
+
+    # ------------------------------------------------------------------ #
+    def _create(self, kwargs: dict, attempts: int = 3) -> object:
+        """create() with retry over transient gateway failures and empty
+        content (free-tier upstreams flake under load)."""
+        import time
+        delays = (2.0, 6.0)
+        last: Exception | str = "unknown"
+        for i in range(attempts):
+            try:
+                resp = self._client.chat.completions.create(**kwargs)
+                if (resp.choices[0].message.content or "").strip():
+                    return resp
+                last = "empty content from model"
+            except Exception as exc:                # noqa: BLE001
+                if not _is_retryable(exc):
+                    raise
+                last = exc
+            if i < attempts - 1:
+                time.sleep(delays[min(i, len(delays) - 1)])
+        raise LLMError(f"request failed after {attempts} attempts: {last}")
+
+    def _complete(self, *, model: str, system: str, messages: list[dict],
+                  max_tokens: int, json_schema: dict | None) -> str:
+        kwargs: dict = {
+            "model": model,
+            "max_tokens": max_tokens,
+            "messages": [{"role": "system", "content": system}, *messages],
+        }
+        if json_schema is not None:
+            kwargs["response_format"] = {
+                "type": "json_schema",
+                "json_schema": {"name": "response", "strict": True,
+                                "schema": json_schema},
+            }
+
+        resp = self._create(kwargs)
+        u = getattr(resp, "usage", None)
+        g = lambda name: int(getattr(u, name, 0) or 0)          # noqa: E731
+        self.usage.record(model=model, input_tokens=g("prompt_tokens"),
+                          output_tokens=g("completion_tokens"))
+
+        choice = resp.choices[0]
+        msg = choice.message
+        if getattr(msg, "refusal", None):
+            raise LLMRefusalError(f"model refused the request: {msg.refusal}")
+        if choice.finish_reason == "length":
+            raise LLMTruncatedError("response truncated at max_tokens")
+        content = msg.content or ""
+        logger.debug("zen %s finish=%s len=%d", model, choice.finish_reason,
+                     len(content))
+        return content
+
+
+def make_client(config) :
+    """Build the backend selected by config.provider."""
+    if config.provider == "opencode":
+        return OpenCodeClient(base_url=config.opencode_base_url)
+    return ClaudeClient()
