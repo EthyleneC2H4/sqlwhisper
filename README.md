@@ -4,14 +4,14 @@
 
 **Whisper your data into existence.**
 
-A deterministic Text2SQL agent for SQLite — natural language in,
-validated read-only SQL and a natural-language answer out.
-Hand-written workflow, zero agent framework.
+A SQLite Text-to-SQL learning project — natural language in, validated
+read-only SQL and a natural-language answer out. Hand-written workflow,
+zero agent framework, with the full control flow kept easy to inspect.
 
 [English](./README.md) | [简体中文](./README.zh-CN.md)
 
 ![Python](https://img.shields.io/badge/python-3.10%2B-blue)
-![Tests](https://img.shields.io/badge/tests-150%20passing-brightgreen)
+![Tests](https://img.shields.io/badge/tests-passing-brightgreen)
 ![License](https://img.shields.io/badge/license-MIT-green)
 ![Framework](https://img.shields.io/badge/agent%20framework-none-orange)
 ![Dialect](https://img.shields.io/badge/dialect-SQLite-lightgrey)
@@ -24,13 +24,15 @@ Hand-written workflow, zero agent framework.
 
 Most Text2SQL demos stop at "the LLM wrote some SQL." sqlwhisper treats that SQL as **untrusted input**: every identifier is whitelist-checked against the live schema before execution, every query runs inside a read-only jail, and a bounded self-correction loop feeds real errors back to the model instead of hoping for the best.
 
+This repository is intended for learning and experimentation. It keeps the pipeline explicit while retaining practical safety mechanisms for running model-generated queries against a local SQLite database.
+
 | | |
 |---|---|
 | 🧭 **Deterministic pipeline** | Link → retrieve → generate → validate → execute → summarize. Control flow lives in one readable file — no LangGraph/LlamaIndex abstraction tax. |
 | 🛡️ **Hallucination firewall** | sqlglot static validation: SELECT-only, identifier whitelisting scoped like SQLite itself (CTEs, derived tables, UNION arms, output aliases). |
 | 🔒 **Sandboxed execution** | `mode=ro` URI connection + SQLite authorizer callback + statement timeout + automatic `LIMIT` injection. |
 | 🔁 **Bounded self-repair** | ≤3 attempts; validation errors, execution errors, timeouts, empty results *and* unusable LLM responses all feed back as structured repair hints. |
-| 📚 **Learning loop** | Successful question→SQL pairs persist and flow back into BM25 few-shot retrieval — the agent gets better with use. |
+| 📚 **Experimental learning** | Successful question→SQL pairs can flow back into BM25 retrieval as a heuristic. This is not model training and does not guarantee better answers. |
 | 🌐 **Truly bilingual** | Chinese or English questions in; CJK-aware lexical linking and language-matched answers out. |
 | 🔌 **Dual backends** | Anthropic (default) or any OpenAI-compatible gateway (OpenCode Zen), behind one duck-typed interface. |
 
@@ -51,8 +53,10 @@ flowchart LR
 
 ## Quickstart
 
+Run the project from a source checkout with [`uv`](https://docs.astral.sh/uv/):
+
 ```bash
-# install (or: pip install -e .)
+# install the locked dependencies
 uv sync
 
 # build the demo e-commerce database (deterministic, seeded)
@@ -76,6 +80,8 @@ uv run sqlwhisper ask "..." --no-execute                     # validated SQL onl
 uv run sqlwhisper eval --dry-run                             # gold self-check, zero API calls
 ```
 
+The bundled catalog, glossary, few-shot examples, and evaluation set describe the demo e-commerce schema created by `init-db`. `ask --db PATH` is a convenient debugging override only for databases with a compatible schema. To use a different schema, update the related context files as well; arbitrary SQLite databases are not a supported drop-in target for this learning project.
+
 Configure your backend in `.env` (see [.env.example](.env.example)):
 
 ```bash
@@ -98,7 +104,7 @@ TEXT2SQL_FAST_MODEL=laguna-s-2.1-free
 5. **Sandboxed execution** — read-only connection, authorizer allow-list, timeout, row cap; `LIMIT 200` injected automatically when absent.
 6. **Bounded self-correction** — failures feed the next attempt as a structured hint (`validation_error`, `execution_error`, `timeout`, `empty_result`, `response_error`) carrying the verbatim error text. Research consensus caps this at 3 attempts.
 7. **Grounded answering** — the summarizer may only cite numbers present in the result set; if the polishing call fails, a deterministic fallback renders the actual rows so a successful execution is never lost.
-8. **Learning** — successes persist to `data/learnings.jsonl` and re-enter retrieval next time.
+8. **Experimental learning** — when enabled, successes persist to `data/learnings.jsonl` and re-enter retrieval next time. This heuristic can reinforce a bad example, so review or disable it when you need reproducible runs.
 
 ## Configuration reference
 
@@ -115,6 +121,7 @@ TEXT2SQL_FAST_MODEL=laguna-s-2.1-free
 | `TEXT2SQL_QUERY_TIMEOUT_S` | `30` | statement timeout |
 | `TEXT2SQL_FEW_SHOT_K` | `3` | retrieved examples per question |
 | `TEXT2SQL_DB_PATH` | `data/ecommerce.db` | target database |
+| `TEXT2SQL_ENABLE_LEARNING` | `true` | read and write the experimental learning store |
 
 ## Safety model
 
@@ -128,14 +135,14 @@ Defense in depth: even if a malicious statement survived validation, the authori
 
 ## Evaluation
 
-40 questions (zh/en × simple/moderate/challenging) against a deterministic seed-42 e-commerce database, scored by **multiset execution accuracy** — result sets compared, never strings; floats canonicalized; order compared only when the question demands it; every gold query self-executes first and an authoring bug fails the whole run.
+40 questions (zh/en × simple/moderate/challenging) against a deterministic seed-42 e-commerce database, scored by **multiset execution accuracy** — result sets compared, never strings; numeric values canonicalized while NULL and text remain distinct; order compared only when the question demands it; every gold query self-executes first and an authoring bug fails the whole run. Evaluation disables the learning store so questions and previous local runs cannot contaminate one another.
 
 ```bash
-uv run text2sql eval --dry-run          # gold self-check only, no API calls
-uv run text2sql eval --tag baseline     # full run → eval/EVALUATION.md
+uv run sqlwhisper eval --dry-run          # gold self-check only, no API calls
+uv run sqlwhisper eval --tag local-run    # full run → eval/EVALUATION.md
 ```
 
-> **Free-tier note:** OpenCode Zen's free pool allows ~200 requests/day on a rolling 24 h window. When exhausted, `FreeUsageLimitError` is detected and fails fast (retry backoff cannot help). A full eval consumes roughly 90–120 requests. Transient 503 s and per-minute limits are handled with minute-scale backoff; use `--pace-s 10` to stay under the per-minute ceiling.
+The Markdown report and `results.jsonl` are ignored local outputs, not a maintained baseline. When OpenCode reports `FreeUsageLimitError`, evaluation exits immediately with code 2 and leaves existing outputs untouched. Use `--pace-s` when experimenting with a rate-limited backend.
 
 ## Project structure
 
@@ -159,7 +166,7 @@ scripts/
   build_eval_set.py  # scenario table + immediate gold verification
 research/            # five survey reports backing the design choices
 PLAN.md              # architecture decisions, milestones, trade-offs
-tests/               # 150 tests, TDD red→green throughout
+tests/               # offline regression suite
 ```
 
 ## Design decisions (short version)

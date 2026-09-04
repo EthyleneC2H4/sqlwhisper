@@ -1,11 +1,13 @@
-# Text2SQL Agent 项目规划
+# SQLite Text-to-SQL 学习项目规划
 
 > 生成于 2026-08-26 · 基于 5 份并行调研报告（`research/`）· 详细任务级计划见
 > [`docs/superpowers/plans/2026-08-26-text2sql-agent.md`](docs/superpowers/plans/2026-08-26-text2sql-agent.md)
 
 ## 1. 项目目标
 
-构建生产级 Text2SQL Agent：**自然语言（中/英）→ 静态校验的只读 SQL → 沙箱执行 → 有界自纠错 → 自然语言答案**，附双语评测集与可复现评测脚本。
+构建一个便于阅读、运行和实验的 SQLite Text-to-SQL 项目：**自然语言（中/英）→ 静态校验的只读 SQL → 沙箱执行 → 有界自纠错 → 自然语言答案**，附双语评测集与可复现评测脚本。
+
+项目仅保证从源码仓库通过 `uv sync`、`uv run` 使用。默认 catalog、glossary、few-shot 与评测集只适配内置电商示例库；`--db` 仅用于兼容 schema 调试。项目保持 SQLite-only、单用户、本地可信数据和 Anthropic/OpenCode 双后端，不以 RBAC、多租户、多方言或正式线上 baseline 为目标。
 
 ## 2. 调研结论（详见 research/）
 
@@ -55,7 +57,7 @@ flowchart LR
 1. **确定性 workflow**：控制流全部由代码状态机掌握，LLM 只负责单阶段生成（Anthropic《Building Effective Agents》对固定管线场景的建议）
 2. **三层只读防线**：URI `mode=ro` → sqlglot 白名单校验 → SQLite authorizer 运行时拦截
 3. **有界自纠错**：总尝试 ≤3 次（研究结论 >3 会过度纠正），错误原文完整回喂
-4. **自我改进**：成功 QA 对沉淀进 few-shot 池（Dataherald/Dash 模式轻量版）
+4. **实验性学习**：成功 QA 对可作为启发式样本沉淀进 few-shot 池；这不是模型训练，也不保证单调改进，可通过配置关闭
 5. **模型路由**：主生成 opus-5（可配 sonnet-5 省成本），总结/轻环节 haiku-4.5；prompt caching 降低重复 schema 成本
 
 ## 5. 目录结构
@@ -66,8 +68,8 @@ src/text2sql_agent/
   validator.py executor.py summarizer.py learnings.py pipeline.py cli.py
 scripts/make_sample_db.py        # 确定性示例库（电商，26 列）
 data/  ecommerce.db catalog.json glossary.md few_shot.jsonl learnings.jsonl
-eval/  questions.jsonl run_eval.py EVALUATION.md   # 40 题双语 + 多重集执行比对
-tests/                           # 全离线 mock 单测 + 门控真实 API 冒烟
+eval/  questions.jsonl run_eval.py                 # 40 题双语 + 多重集执行比对；报告为本地生成物
+tests/                           # 全离线回归测试
 research/                        # 五份调研报告
 docs/superpowers/plans/          # 任务级实施计划（16 Tasks，TDD）
 ```
@@ -79,9 +81,9 @@ docs/superpowers/plans/          # 任务级实施计划（16 Tasks，TDD）
 | M1 | 前沿调研（5 域并行） | ✅ 完成 |
 | M2 | 架构方案与实施计划 | ✅ 完成 |
 | M3 | 骨架+配置+示例库 | ✅ 完成 |
-| M4 | 核心流水线 13 组件（TDD，150 测试） | ✅ 完成 |
-| M5 | 双语评测集（40 题 gold 全验证）+ 评测器 + 免费档限速工程（fail-fast/节流/分钟退避）；有效基线跑分待免费池重置（约 200 请求/日已耗尽，已安排次日自动重跑） | ✅ 基础设施完成 / 🔶 跑分待重置 |
-| M6 | README+端到端验证（CLI 入口/gold 自检全过）+ 收尾评审（18 项确认修复 8 项）+ 真机单问验证（VIP 客户计数正确）；批量演示随基线重跑补齐 | ✅ 完成 / 🔶 演示待重置 |
+| M4 | 核心流水线组件与离线回归测试 | ✅ 完成 |
+| M5 | 双语评测集（40 题 gold 全验证）+ 评测器 + 免费额度耗尽终止语义；运行报告仅作为本地生成物 | ✅ 完成 |
+| M6 | 双语 README、CLI 入口与 gold 自检收尾 | ✅ 完成 |
 
 ## 7. 风险与对策
 

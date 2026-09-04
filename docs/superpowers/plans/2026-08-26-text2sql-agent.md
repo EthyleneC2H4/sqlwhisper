@@ -1,5 +1,9 @@
 # Text2SQL Agent 实施计划（Implementation Plan）
 
+> **历史文档（内容已过时）**：本文件保留最初实施过程与未回填的 checkbox，仅供追溯，
+> 其中“生产级”、依赖限制、后端与输出产物等描述不再代表当前规范。请以仓库根目录的
+> [`README.zh-CN.md`](../../../README.zh-CN.md) 和 [`PLAN.md`](../../../PLAN.md) 为准。
+
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:executing-plans (本会话内联执行) 或 superpowers:subagent-driven-development 逐任务实施。Steps 使用 checkbox (`- [ ]`) 跟踪。
 
 **Goal:** 构建一个生产级 Python Text2SQL Agent：自然语言（中/英）→ 经校验的只读 SQL → 执行 → 自纠错 → 中文/英文自然语言答案，并附带双语评测集与评测脚本。

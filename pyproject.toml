@@ -1,7 +1,7 @@
 [project]
 name = "sqlwhisper"
 version = "0.1.0"
-description = "Whisper your data into existence: deterministic Text2SQL agent with a hallucination firewall -- schema linking, BM25 few-shot, sqlglot validation, sandboxed execution, bounded self-repair"
+description = "SQLite Text-to-SQL learning project with schema linking, validation, sandboxed execution, and bounded self-repair"
 requires-python = ">=3.10"
 license = { text = "MIT" }
 dependencies = [
