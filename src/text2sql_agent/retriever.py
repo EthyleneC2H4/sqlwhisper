@@ -72,8 +72,8 @@ class BM25Index:
 
 class FewShotRetriever:
     def __init__(self, paths: list[Path] | tuple[Path, ...]):
-        examples: list[Example] = []
-        seen_questions: set[str] = set()
+        seed_examples: list[Example] = []
+        learned_examples: list[Example] = []
         for path in paths:
             path = Path(path)
             if not path.is_file():
@@ -84,18 +84,38 @@ class FewShotRetriever:
                     continue
                 try:
                     row = json.loads(line)
-                    ex = Example(
-                        question=str(row["question"]),
-                        sql=str(row["sql"]),
-                        source=str(row.get("source", "seed")),
-                    )
-                except (json.JSONDecodeError, KeyError):
+                except json.JSONDecodeError:
                     continue  # tolerate corrupt lines
-                norm = _normalize(ex.question)
-                if norm in seen_questions:
+                if not isinstance(row, dict):
                     continue
-                seen_questions.add(norm)
-                examples.append(ex)
+                question = row.get("question")
+                sql = row.get("sql")
+                if (not isinstance(question, str) or not question.strip()
+                        or not isinstance(sql, str) or not sql.strip()):
+                    continue
+                if "ok" in row:
+                    if row["ok"] is True:
+                        learned_examples.append(Example(question, sql, "learned"))
+                    continue
+                source = row.get("source", "seed")
+                if not isinstance(source, str):
+                    continue
+                seed_examples.append(Example(question, sql, source))
+
+        examples: list[Example] = []
+        seen_questions: set[str] = set()
+        for ex in seed_examples:
+            norm = _normalize(ex.question)
+            if norm in seen_questions:
+                continue
+            seen_questions.add(norm)
+            examples.append(ex)
+        for ex in reversed(learned_examples[-500:]):
+            norm = _normalize(ex.question)
+            if norm in seen_questions:
+                continue
+            seen_questions.add(norm)
+            examples.append(ex)
 
         self._examples = examples
         self._index = BM25Index()

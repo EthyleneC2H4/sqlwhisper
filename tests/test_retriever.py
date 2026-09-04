@@ -66,6 +66,71 @@ def test_merges_multiple_sources(tmp_path):
     assert any(e.sql == "SELECT 2" and e.source == "learned" for e in exs)
 
 
+def test_learning_records_skip_unsuccessful_and_malformed_rows(tmp_path):
+    seed = tmp_path / "seed.jsonl"
+    learned = tmp_path / "learnings.jsonl"
+    seed.write_text(_dumps({"question": "seed question", "sql": "SELECT 1"}), encoding="utf-8")
+    learned.write_text("\n".join([
+        _dumps({"question": "failed", "sql": "SELECT 2", "ok": False}),
+        _dumps({"question": "missing sql", "sql": None, "ok": True}),
+        _dumps(["not", "an", "object"]),
+        _dumps({"question": 12, "sql": "SELECT 3", "ok": True}),
+        _dumps({"question": "wrong sql", "sql": 3, "ok": True}),
+        "{broken json",
+        _dumps({"question": "valid learned", "sql": "SELECT 4", "ok": True}),
+    ]), encoding="utf-8")
+
+    examples = FewShotRetriever([seed, learned])._examples
+
+    assert [(example.question, example.sql, example.source) for example in examples] == [
+        ("seed question", "SELECT 1", "seed"),
+        ("valid learned", "SELECT 4", "learned"),
+    ]
+
+
+def test_retriever_keeps_only_the_most_recent_500_successful_learnings(tmp_path):
+    learned = tmp_path / "learnings.jsonl"
+    learned.write_text("\n".join(
+        _dumps({"question": f"question {i}", "sql": f"SELECT {i}", "ok": True})
+        for i in range(501)
+    ), encoding="utf-8")
+
+    examples = FewShotRetriever([learned])._examples
+
+    assert len(examples) == 500
+    assert all(example.source == "learned" for example in examples)
+    assert {example.question for example in examples} == {
+        f"question {i}" for i in range(1, 501)
+    }
+
+
+def test_retriever_uses_newest_duplicate_learning_question(tmp_path):
+    learned = tmp_path / "learnings.jsonl"
+    learned.write_text("\n".join([
+        _dumps({"question": "monthly sales", "sql": "SELECT old", "ok": True}),
+        _dumps({"question": "monthly sales", "sql": "SELECT new", "ok": True}),
+    ]), encoding="utf-8")
+
+    examples = FewShotRetriever([learned])._examples
+
+    assert [(example.question, example.sql) for example in examples] == [
+        ("monthly sales", "SELECT new"),
+    ]
+
+
+def test_curated_seed_keeps_priority_over_matching_learning_question(tmp_path):
+    seed = tmp_path / "seed.jsonl"
+    learned = tmp_path / "learnings.jsonl"
+    seed.write_text(_dumps({"question": "monthly sales", "sql": "SELECT curated"}), encoding="utf-8")
+    learned.write_text(_dumps({"question": "monthly sales", "sql": "SELECT learned", "ok": True}), encoding="utf-8")
+
+    examples = FewShotRetriever([learned, seed])._examples
+
+    assert [(example.question, example.sql, example.source) for example in examples] == [
+        ("monthly sales", "SELECT curated", "seed"),
+    ]
+
+
 def _dumps(obj) -> str:
     import json
     return json.dumps(obj, ensure_ascii=False)

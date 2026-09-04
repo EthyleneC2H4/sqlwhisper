@@ -1,5 +1,7 @@
 import os
 
+import pytest
+
 from text2sql_agent.config import AgentConfig, load_dotenv
 
 
@@ -13,6 +15,7 @@ def test_defaults():
     assert cfg.query_timeout_s == 30.0
     assert cfg.few_shot_k == 3
     assert cfg.enable_thinking is True
+    assert cfg.enable_learning is True
 
 
 def test_from_env_overrides():
@@ -40,6 +43,21 @@ def test_from_env_empty_is_default():
     cfg = AgentConfig.from_env({})
     assert cfg.main_model == "claude-opus-5"
     assert cfg.max_rows == 200
+
+
+@pytest.mark.parametrize("raw, expected", [
+    ("true", True), ("TRUE", True), ("1", True), ("yes", True), ("on", True),
+    ("false", False), ("FALSE", False), ("0", False), ("no", False), ("off", False),
+])
+def test_from_env_parses_enable_learning_boolean_values(raw, expected):
+    cfg = AgentConfig.from_env({"TEXT2SQL_ENABLE_LEARNING": raw})
+    assert cfg.enable_learning is expected
+
+
+@pytest.mark.parametrize("raw", ["sometimes", "2", ""])
+def test_from_env_ignores_invalid_enable_learning_boolean(raw):
+    cfg = AgentConfig.from_env({"TEXT2SQL_ENABLE_LEARNING": raw})
+    assert cfg.enable_learning is True
 
 
 def test_load_dotenv_does_not_override_existing(tmp_path, monkeypatch):

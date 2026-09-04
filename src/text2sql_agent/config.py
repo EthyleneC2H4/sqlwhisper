@@ -38,6 +38,15 @@ def has_provider_key(provider: str) -> bool:
     return has_api_key()
 
 
+def _parse_bool(value: str) -> bool:
+    normalized = value.strip().lower()
+    if normalized in {"1", "true", "yes", "on"}:
+        return True
+    if normalized in {"0", "false", "no", "off"}:
+        return False
+    raise ValueError(f"invalid boolean: {value!r}")
+
+
 class AgentConfig(BaseModel):
     """Central configuration for the Text2SQL pipeline."""
 
@@ -72,6 +81,7 @@ class AgentConfig(BaseModel):
     few_shot_k: int = 3
     full_schema_column_budget: int = 50  # at or below this, inject the whole schema
     enable_thinking: bool = True
+    enable_learning: bool = True
 
     @classmethod
     def from_env(cls, env: Mapping[str, str] | None = None) -> AgentConfig:
@@ -93,6 +103,7 @@ class AgentConfig(BaseModel):
             "TEXT2SQL_MAX_GEN_TOKENS": ("max_gen_tokens", int),
             "TEXT2SQL_QUERY_TIMEOUT_S": ("query_timeout_s", float),
             "TEXT2SQL_FEW_SHOT_K": ("few_shot_k", int),
+            "TEXT2SQL_ENABLE_LEARNING": ("enable_learning", _parse_bool),
         }
         for var, field in mapping.items():
             raw = src.get(var)

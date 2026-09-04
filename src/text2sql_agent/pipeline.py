@@ -71,7 +71,8 @@ class Text2SQLPipeline:
             config.db_path, max_rows=config.max_rows,
             timeout_s=config.query_timeout_s)
         self.summarizer = summarizer
-        self.learnings = learnings or LearningStore(config.learnings_path)
+        self.learnings = (learnings or LearningStore(config.learnings_path)
+                          if config.enable_learning else None)
         self._catalog: DatabaseCatalog | None = None
 
     # ------------------------------------------------------------ components
@@ -89,7 +90,8 @@ class Text2SQLPipeline:
         if self._retriever is not None:
             return self._retriever
         paths = [self.config.few_shot_path]
-        if self.config.learnings_path.is_file():
+        if (self.config.enable_learning
+                and self.config.learnings_path.is_file()):
             paths.append(self.config.learnings_path)
         return FewShotRetriever(paths)
 
@@ -152,7 +154,6 @@ class Text2SQLPipeline:
                                    f"({type(exc).__name__}): {exc}")
                 continue
             last_sql = gen.sql
-            last_sql = gen.sql
 
             # ---- static validation --------------------------------------
             try:
@@ -214,7 +215,8 @@ class Text2SQLPipeline:
             attempts.append(AttemptRecord(attempt_no, parsed.sql, outcome))
             final_gen, final_exec = gen, exec_result
 
-            self.learnings.record_success(question, parsed.sql)
+            if self.learnings is not None:
+                self.learnings.record_success(question, parsed.sql)
             try:
                 answer = self._summarizer().summarize(
                     question=question, exec_result=exec_result, sql=parsed.sql)
@@ -235,8 +237,9 @@ class Text2SQLPipeline:
             )
 
         # ---- exhausted ----------------------------------------------------
-        self.learnings.record_failure(
-            question, last_sql, feedback_category or "unknown")
+        if self.learnings is not None:
+            self.learnings.record_failure(
+                question, last_sql, feedback_category or "unknown")
         trace = "; ".join(f"#{a.index} {a.outcome}" for a in attempts)
         result.status = "failed"
         result.answer = (

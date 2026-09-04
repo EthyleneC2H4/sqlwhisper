@@ -31,6 +31,18 @@ class StubSummarizer:
         return f"ANSWER({exec_result.row_count} rows)"
 
 
+class TrackingLearnings:
+    def __init__(self):
+        self.successes = []
+        self.failures = []
+
+    def record_success(self, question, sql):
+        self.successes.append((question, sql))
+
+    def record_failure(self, question, sql, error_category):
+        self.failures.append((question, sql, error_category))
+
+
 @pytest.fixture()
 def env(tmp_path):
     db = tmp_path / "ecommerce.db"
@@ -201,3 +213,28 @@ def test_no_execute_english_question_gets_english_answer(env):
     result = pipe.run("How many customers are there?", execute=False)
     assert result.status == "success"
     assert "validated" in result.answer.lower()
+
+
+def test_disabled_learning_neither_loads_nor_records_success_or_failure(env):
+    cfg, tmp_path = env
+    cfg.enable_learning = False
+    cfg.learnings_path.write_text(
+        json.dumps({"question": "learned only", "sql": "SELECT 99", "ok": True}) + "\n",
+        encoding="utf-8",
+    )
+    learnings = TrackingLearnings()
+
+    successful = Text2SQLPipeline(
+        cfg, client=ScriptedLLM([_GOOD]), summarizer=StubSummarizer(), learnings=learnings)
+    assert all(example.source != "learned" for example in successful.build_retriever()._examples)
+    assert successful.run("How many customers are there?").status == "success"
+
+    failed = Text2SQLPipeline(
+        cfg,
+        client=ScriptedLLM([_BAD_TABLE, _BAD_TABLE, _BAD_TABLE]),
+        summarizer=StubSummarizer(),
+        learnings=learnings,
+    )
+    assert failed.run("How many customers are there?").status == "failed"
+    assert learnings.successes == []
+    assert learnings.failures == []
