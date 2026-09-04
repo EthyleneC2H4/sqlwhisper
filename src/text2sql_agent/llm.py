@@ -28,7 +28,7 @@ PRICE_TABLE: dict[str, tuple[float, float]] = {
     "claude-opus-4-7": (5.0, 25.0),
     "claude-sonnet-5": (3.0, 15.0),
     "claude-sonnet-4-6": (3.0, 15.0),
-    "claude-haiku-4-5": (1.0, 5.0),
+    "claude-haiku-4.5": (1.0, 5.0),
 }
 CACHE_READ_FACTOR = 0.1
 CACHE_WRITE_FACTOR = 1.25
@@ -36,6 +36,10 @@ CACHE_WRITE_FACTOR = 1.25
 
 class LLMError(Exception):
     pass
+
+
+class QuotaExhaustedError(LLMError):
+    """The provider's usage pool is exhausted and cannot be retried now."""
 
 
 class LLMRefusalError(LLMError):
@@ -298,7 +302,7 @@ class OpenCodeClient:
                 last = "empty content from model"
             except Exception as exc:                # noqa: BLE001
                 if _is_daily_quota_exhausted(exc):
-                    raise LLMError(
+                    raise QuotaExhaustedError(
                         "daily free quota exhausted (FreeUsageLimitError): "
                         "the zen free pool refills on a rolling 24h window; "
                         "rerun after the reset instead of retrying") from exc

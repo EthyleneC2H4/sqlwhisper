@@ -16,7 +16,7 @@ from .executor import ExecResult, ExecutionFailure, ReadOnlyExecutor
 from .generator import GeneratedSQL, SQLGenerator
 from .learnings import LearningStore
 from .linking import SchemaLinker
-from .llm import LLMError, make_client
+from .llm import LLMError, QuotaExhaustedError, make_client
 from .retriever import FewShotRetriever
 from .schema import DatabaseCatalog, SchemaIntrospector, render_m_schema
 from .summarizer import (AnswerSummarizer, detect_language,
@@ -144,6 +144,8 @@ class Text2SQLPipeline:
                         language_hint=language_hint, previous_sql=last_sql or "",
                         error_category=feedback_category or "execution_error",
                         error_detail=feedback_detail)
+            except QuotaExhaustedError:
+                raise
             except LLMError as exc:
                 # gateway down / bad JSON / refusal: burn an attempt and
                 # feed back instead of crashing the whole question
@@ -220,6 +222,8 @@ class Text2SQLPipeline:
             try:
                 answer = self._summarizer().summarize(
                     question=question, exec_result=exec_result, sql=parsed.sql)
+            except QuotaExhaustedError:
+                raise
             except LLMError:
                 # the SQL already ran; a flaky polishing call must never
                 # turn a successful execution into a crashed question

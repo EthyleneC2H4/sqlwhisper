@@ -202,3 +202,9 @@ def test_unknown_model_cost_defaults_to_zero():
     led.record(model="unknown-model", input_tokens=10, output_tokens=10,
                cache_read_tokens=0, cache_creation_tokens=0)
     assert led.cost_usd == 0.0
+
+
+def test_configured_fast_model_has_nonzero_cost():
+    led = UsageLedger()
+    led.record(model="claude-haiku-4.5", input_tokens=10, output_tokens=10)
+    assert led.cost_usd == pytest.approx((10 * 1 + 10 * 5) / 1_000_000)

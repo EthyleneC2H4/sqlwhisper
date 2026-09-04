@@ -8,7 +8,7 @@ import pytest
 
 from text2sql_agent.sample_db import build_db
 from text2sql_agent.config import AgentConfig
-from text2sql_agent.llm import UsageLedger
+from text2sql_agent.llm import QuotaExhaustedError, UsageLedger
 from text2sql_agent.pipeline import Text2SQLPipeline
 
 
@@ -184,6 +184,26 @@ def test_llm_error_becomes_repairable_attempt(env):
     assert result.attempts[0].outcome == "llm_error"
 
 
+def test_quota_exhaustion_does_not_enter_repair_loop(env):
+    class QuotaLimited(ScriptedLLM):
+        def generate_json(self, **kw):
+            self.calls.append({"messages": kw["messages"]})
+            raise QuotaExhaustedError("daily free quota exhausted")
+
+    cfg, _tmp = env
+    llm = QuotaLimited([])
+    learnings = TrackingLearnings()
+    pipe = Text2SQLPipeline(
+        cfg, client=llm, summarizer=StubSummarizer(), learnings=learnings)
+
+    with pytest.raises(QuotaExhaustedError, match="daily free quota"):
+        pipe.run("有多少位客户？")
+
+    assert len(llm.calls) == 1
+    assert learnings.successes == []
+    assert learnings.failures == []
+
+
 class ExplodingSummarizer:
     """The real summarizer can raise LLMError on the flaky free tier."""
 
@@ -193,6 +213,11 @@ class ExplodingSummarizer:
     def summarize(self, *, question, exec_result, sql):
         from text2sql_agent.llm import LLMError
         raise LLMError("request failed after 3 attempts: 503")
+
+
+class QuotaLimitedSummarizer:
+    def summarize(self, *, question, exec_result, sql):
+        raise QuotaExhaustedError("daily free quota exhausted")
 
 
 def test_summarizer_llm_error_degrades_to_local_fallback(env):
@@ -205,6 +230,14 @@ def test_summarizer_llm_error_degrades_to_local_fallback(env):
     assert result.status == "success"
     assert result.rows and result.rows[0][0] == 200
     assert "200" in result.answer            # fallback cites the actual data
+
+
+def test_summarizer_quota_exhaustion_propagates(env):
+    pipe, _llm = _pipeline(env, [_GOOD])
+    pipe.summarizer = QuotaLimitedSummarizer()
+
+    with pytest.raises(QuotaExhaustedError, match="daily free quota"):
+        pipe.run("有多少位客户？")
 
 
 def test_no_execute_english_question_gets_english_answer(env):

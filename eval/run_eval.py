@@ -18,6 +18,7 @@ from pathlib import Path
 
 from text2sql_agent.config import AgentConfig, has_provider_key
 from text2sql_agent.executor import ExecutionFailure, ReadOnlyExecutor
+from text2sql_agent.llm import QuotaExhaustedError
 from text2sql_agent.pipeline import Text2SQLPipeline
 from text2sql_agent.schema import SchemaIntrospector
 from text2sql_agent.validator import ValidationError, validate_sql
@@ -283,6 +284,9 @@ def main(argv: list[str] | None = None) -> int:
         t0 = time.monotonic()
         try:
             run = pipeline.run(q["question"])
+        except QuotaExhaustedError as exc:
+            print(f"[eval] quota exhausted: {exc}", file=sys.stderr)
+            return 2
         except Exception as exc:                            # noqa: BLE001
             # one catastrophic question must not kill the whole suite;
             # still account for its real spend and keep the pace rhythm

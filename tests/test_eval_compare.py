@@ -9,6 +9,7 @@ import eval.run_eval as eval_runner
 from eval.run_eval import (QuestionResult, canonical_cell, compute_metrics,
                            main, render_markdown, rows_equal)
 from text2sql_agent.config import AgentConfig
+from text2sql_agent.llm import QuotaExhaustedError
 from text2sql_agent.sample_db import build_db
 
 
@@ -221,3 +222,70 @@ def test_eval_forces_learning_off_and_preserves_store(tmp_path, monkeypatch):
     assert FakePipeline.seen_config is not config
     assert config.enable_learning is True
     assert learnings.read_text(encoding="utf-8") == original_learning
+
+
+def _install_quota_limited_eval(tmp_path, monkeypatch, *, questions=2):
+    db = tmp_path / "db.sqlite"
+    build_db(db)
+    config = AgentConfig(
+        db_path=db,
+        catalog_path=Path(__file__).resolve().parents[1] / "data" / "catalog.json",
+    )
+    eval_set = tmp_path / "quota-qs.jsonl"
+    eval_set.write_text(
+        "\n".join(_one_q(id=f"zh-x{i}") for i in range(1, questions + 1)) + "\n",
+        encoding="utf-8",
+    )
+
+    class QuotaLimitedPipeline:
+        calls = 0
+
+        def __init__(self, received_config):
+            assert received_config.enable_learning is False
+
+        def _ensure_client(self):
+            return None
+
+        def _usage_snapshot(self):
+            return {"total_tokens": 0, "cost_usd": 0.0}
+
+        def run(self, question):
+            type(self).calls += 1
+            raise QuotaExhaustedError("daily free quota exhausted")
+
+    monkeypatch.setattr(eval_runner.AgentConfig, "load",
+                        classmethod(lambda cls: config))
+    monkeypatch.setattr(eval_runner, "has_provider_key", lambda provider: True)
+    monkeypatch.setattr(eval_runner, "Text2SQLPipeline", QuotaLimitedPipeline)
+    return eval_set, QuotaLimitedPipeline
+
+
+def test_eval_quota_exhaustion_stops_and_preserves_custom_artifacts(
+        tmp_path, monkeypatch, capsys):
+    eval_set, fake_pipeline = _install_quota_limited_eval(tmp_path, monkeypatch)
+    out_path = tmp_path / "reports" / "existing.md"
+    results_path = out_path.parent / "results.jsonl"
+    out_path.parent.mkdir()
+    out_path.write_text("previous report\n", encoding="utf-8")
+    results_path.write_text("previous results\n", encoding="utf-8")
+
+    rc = main(["--eval-set", str(eval_set), "--out", str(out_path)])
+
+    assert rc == 2
+    assert fake_pipeline.calls == 1
+    assert out_path.read_text(encoding="utf-8") == "previous report\n"
+    assert results_path.read_text(encoding="utf-8") == "previous results\n"
+    assert "quota" in capsys.readouterr().err.lower()
+
+
+def test_eval_quota_exhaustion_does_not_create_default_artifacts(
+        tmp_path, monkeypatch):
+    eval_set, fake_pipeline = _install_quota_limited_eval(tmp_path, monkeypatch)
+    monkeypatch.setattr(eval_runner, "ROOT", tmp_path)
+
+    rc = main(["--eval-set", str(eval_set)])
+
+    assert rc == 2
+    assert fake_pipeline.calls == 1
+    assert not (tmp_path / "eval" / "EVALUATION.md").exists()
+    assert not (tmp_path / "eval" / "results.jsonl").exists()

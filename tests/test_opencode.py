@@ -4,8 +4,9 @@ duck-typed surface so pipeline/generator/summarizer need zero changes."""
 import pytest
 
 from text2sql_agent.config import AgentConfig
-from text2sql_agent.llm import (LLMError, LLMRefusalError, LLMTruncatedError,
-                                OpenCodeClient, RATE_LIMIT_DELAYS, make_client)
+from text2sql_agent.llm import (LLMRefusalError, LLMTruncatedError,
+                                OpenCodeClient, QuotaExhaustedError,
+                                RATE_LIMIT_DELAYS, make_client)
 
 
 class FakeCompletions:
@@ -219,7 +220,11 @@ def test_free_usage_limit_fails_fast_without_retries(mkzen, monkeypatch):
     import time as _t
 
     class DailyLimited:
+        def __init__(self):
+            self.calls = 0
+
         def create(self, **kwargs):
+            self.calls += 1
             raise Exception("Error code: 429 - {'error': {'type': "
                             "'FreeUsageLimitError', 'message': 'Rate limit "
                             "exceeded. Please try again later.'}}")
@@ -227,8 +232,10 @@ def test_free_usage_limit_fails_fast_without_retries(mkzen, monkeypatch):
     sleeps = []
     monkeypatch.setattr(_t, "sleep", lambda s: sleeps.append(s))
     zen = mkzen()
+    limited = DailyLimited()
     zen._client = type("C", (), {"chat": type("Chat", (),
-                                    {"completions": DailyLimited()})()})()
-    with pytest.raises(LLMError, match="daily free quota"):
+                                    {"completions": limited})()})()
+    with pytest.raises(QuotaExhaustedError, match="daily free quota"):
         zen.generate_json(model="m", system="s", messages=[])
+    assert limited.calls == 1
     assert sleeps == []                      # zero backoff waits
