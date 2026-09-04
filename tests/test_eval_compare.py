@@ -1,27 +1,35 @@
 """Eval comparison primitives + report math, driven by fakes."""
 
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
+import eval.run_eval as eval_runner
 from eval.run_eval import (QuestionResult, canonical_cell, compute_metrics,
                            main, render_markdown, rows_equal)
+from text2sql_agent.config import AgentConfig
+from text2sql_agent.sample_db import build_db
 
 
 # ------------------------------------------------------------ cell compare
 def test_canonical_cell_float_normalization():
     assert canonical_cell(1.0) == canonical_cell(1.00)
     assert canonical_cell(1.0) == canonical_cell(1)
-    assert canonical_cell(95.65) == "95.65"
-    assert canonical_cell(0.1 + 0.2) == canonical_cell(0.3) or \
-        canonical_cell(0.1 + 0.2) != canonical_cell(0.30000000001)
+    assert canonical_cell(0.1 + 0.2) == canonical_cell(0.3)
+    assert canonical_cell(95.65)[0] == "numeric"
 
 
 def test_canonical_cell_types():
-    assert canonical_cell(None) == "NULL"
-    assert canonical_cell("  Beijing ") == "Beijing"
-    assert canonical_cell(5) == "5"
+    assert canonical_cell(None)[0] == "null"
+    assert canonical_cell("  Beijing ")[0] == "text"
+    assert canonical_cell(5)[0] == "numeric"
     assert canonical_cell(True) == canonical_cell(1)      # sqlite bools are ints
+    assert canonical_cell(None) != canonical_cell("NULL")
+    assert canonical_cell(1) != canonical_cell("1")
+    assert canonical_cell("  Beijing ") != canonical_cell("Beijing")
+    assert all(isinstance(hash(canonical_cell(value)), int)
+               for value in (None, 1, 1.5, "value"))
 
 
 def _row(*vals):
@@ -165,3 +173,51 @@ def test_precheck_rejects_missing_required_keys(tmp_path, monkeypatch, capsys):
     rc = main(["--eval-set", str(eval_set), "--dry-run"])
     assert rc == 1
     assert "requires_order" in capsys.readouterr().out
+
+
+def test_eval_forces_learning_off_and_preserves_store(tmp_path, monkeypatch):
+    db = tmp_path / "db.sqlite"
+    build_db(db)
+    learnings = tmp_path / "learnings.jsonl"
+    original_learning = '{"question":"historical","sql":"SELECT 1","ok":true}\n'
+    learnings.write_text(original_learning, encoding="utf-8")
+    config = AgentConfig(
+        db_path=db,
+        catalog_path=Path(__file__).resolve().parents[1] / "data" / "catalog.json",
+        learnings_path=learnings,
+        enable_learning=True,
+    )
+    eval_set = tmp_path / "qs.jsonl"
+    eval_set.write_text(_one_q() + "\n", encoding="utf-8")
+    out_path = tmp_path / "report.md"
+
+    class FakePipeline:
+        seen_config = None
+
+        def __init__(self, received_config):
+            type(self).seen_config = received_config
+            assert received_config.enable_learning is False
+
+        def _ensure_client(self):
+            return None
+
+        def _usage_snapshot(self):
+            return {"total_tokens": 0, "cost_usd": 0.0}
+
+        def run(self, question):
+            return SimpleNamespace(
+                status="success", rows=[(200,)], attempts=[],
+                total_attempts=1, sql="SELECT COUNT(*) FROM customers",
+            )
+
+    monkeypatch.setattr(eval_runner.AgentConfig, "load",
+                        classmethod(lambda cls: config))
+    monkeypatch.setattr(eval_runner, "has_provider_key", lambda provider: True)
+    monkeypatch.setattr(eval_runner, "Text2SQLPipeline", FakePipeline)
+
+    rc = main(["--eval-set", str(eval_set), "--out", str(out_path)])
+
+    assert rc == 0
+    assert FakePipeline.seen_config is not config
+    assert config.enable_learning is True
+    assert learnings.read_text(encoding="utf-8") == original_learning

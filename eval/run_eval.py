@@ -28,20 +28,20 @@ LANGS = ("zh", "en")
 
 
 # ------------------------------------------------------------- comparison
-def canonical_cell(v) -> str:
-    """Normalize one result cell so 1.0 == 1.00 == 1 and None == 'NULL'."""
+def canonical_cell(v) -> tuple[str, str | None]:
+    """Return a typed, hashable result cell for exact result comparison."""
     if v is None:
-        return "NULL"
+        return ("null", None)
     if isinstance(v, bool):                     # sqlite has no real booleans
-        return "1" if v else "0"
+        return ("numeric", "1" if v else "0")
     if isinstance(v, int):
-        return str(v)
+        return ("numeric", str(v))
     if isinstance(v, float):
         r = round(v, 10)
         if r == int(r):
-            return str(int(r))
-        return f"{r:.10f}".rstrip("0").rstrip(".")
-    return str(v).strip()
+            return ("numeric", str(int(r)))
+        return ("numeric", f"{r:.10f}".rstrip("0").rstrip("."))
+    return ("text", str(v))
 
 
 def rows_equal(pred_rows, gold_rows, *, requires_order: bool) -> bool:
@@ -230,7 +230,7 @@ def main(argv: list[str] | None = None) -> int:
                         help="report path (default eval/EVALUATION.md)")
     args = parser.parse_args(argv)
 
-    config = AgentConfig.load()
+    config = AgentConfig.load().model_copy(update={"enable_learning": False})
     db_path = config.db_path
     if not db_path.is_file():
         from text2sql_agent.sample_db import build_db

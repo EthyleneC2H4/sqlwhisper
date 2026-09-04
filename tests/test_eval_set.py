@@ -111,3 +111,57 @@ def test_ordered_questions_have_deterministic_gold(verified_env):
             out1 = executor.execute(r["gold_sql"]).rows
             out2 = executor.execute(r["gold_sql"]).rows
             assert out1 == out2
+
+
+def _question(question_id):
+    return next(row for row in _load() if row["id"] == question_id)
+
+
+def test_beijing_gold_counts_both_localized_city_values(verified_env):
+    _, executor = verified_env
+    gold = executor.execute(_question("zh-simple-02")["gold_sql"]).rows
+    expected = executor.execute(
+        "SELECT COUNT(*) FROM customers "
+        "WHERE city IN ('北京', 'Beijing')"
+    ).rows
+
+    assert gold == expected
+    assert gold == [(19,)]
+
+
+def test_customer_order_count_gold_keeps_customers_without_orders(verified_env):
+    _, executor = verified_env
+    gold = executor.execute(_question("zh-mod-01")["gold_sql"]).rows
+    expected = executor.execute(
+        "SELECT c.name, COUNT(o.order_id) AS order_count "
+        "FROM customers c LEFT JOIN orders o ON o.customer_id = c.customer_id "
+        "GROUP BY c.customer_id"
+    ).rows
+
+    assert gold == expected
+    assert len(gold) == 200
+    assert any(order_count == 0 for _, order_count in gold)
+
+
+def test_monthly_sales_gold_excludes_cancelled_orders(verified_env):
+    _, executor = verified_env
+    gold = executor.execute(_question("zh-mod-07")["gold_sql"]).rows
+    expected = executor.execute(
+        "SELECT strftime('%Y-%m', o.order_date) AS month, "
+        "SUM(oi.quantity) AS units_sold, "
+        "ROUND(SUM(oi.quantity * oi.unit_price), 2) AS sales "
+        "FROM orders o JOIN order_items oi ON oi.order_id = o.order_id "
+        "WHERE strftime('%Y', o.order_date) = '2025' "
+        "AND o.status != 'cancelled' GROUP BY month ORDER BY month"
+    ).rows
+    including_cancelled = executor.execute(
+        "SELECT strftime('%Y-%m', o.order_date) AS month, "
+        "SUM(oi.quantity) AS units_sold, "
+        "ROUND(SUM(oi.quantity * oi.unit_price), 2) AS sales "
+        "FROM orders o JOIN order_items oi ON oi.order_id = o.order_id "
+        "WHERE strftime('%Y', o.order_date) = '2025' "
+        "GROUP BY month ORDER BY month"
+    ).rows
+
+    assert gold == expected
+    assert gold != including_cancelled

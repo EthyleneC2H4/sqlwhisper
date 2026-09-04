@@ -9,4 +9,5 @@ dist/
 .DS_Store
 data/learnings.jsonl
 eval/EVALUATION.md
+eval/results.jsonl
 data/ecommerce.db
