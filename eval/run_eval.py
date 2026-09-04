@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import math
 import statistics
 import sys
 import time
@@ -38,6 +39,10 @@ def canonical_cell(v) -> tuple[str, str | None]:
     if isinstance(v, int):
         return ("numeric", str(v))
     if isinstance(v, float):
+        if math.isnan(v):
+            return ("numeric", "nan")
+        if math.isinf(v):
+            return ("numeric", "inf" if v > 0 else "-inf")
         r = round(v, 10)
         if r == int(r):
             return ("numeric", str(int(r)))

@@ -33,6 +33,17 @@ def test_canonical_cell_types():
                for value in (None, 1, 1.5, "value"))
 
 
+def test_rows_equal_canonicalizes_non_finite_floats_without_raising():
+    values = [(float("inf"),), (float("-inf"),), (float("nan"),)]
+
+    assert canonical_cell(float("inf")) == ("numeric", "inf")
+    assert canonical_cell(float("-inf")) == ("numeric", "-inf")
+    assert canonical_cell(float("nan")) == ("numeric", "nan")
+    assert all(isinstance(hash(canonical_cell(value[0])), int) for value in values)
+    assert rows_equal(values, values, requires_order=True)
+    assert not rows_equal(values, values[::-1], requires_order=True)
+
+
 def _row(*vals):
     return tuple(vals)
 

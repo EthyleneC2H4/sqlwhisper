@@ -10,6 +10,7 @@ from text2sql_agent.sample_db import build_db
 from text2sql_agent.executor import ExecutionFailure, ReadOnlyExecutor
 from text2sql_agent.schema import SchemaIntrospector
 from text2sql_agent.validator import ValidationError, validate_sql
+from scripts.build_eval_set import scenarios
 
 ROOT = Path(__file__).resolve().parents[1]
 QUESTIONS_PATH = ROOT / "eval" / "questions.jsonl"
@@ -36,6 +37,11 @@ def _load():
         if line:
             rows.append(json.loads(line))
     return rows
+
+
+def test_scenario_builder_records_exactly_match_committed_eval_set():
+    """Regenerating must preserve every committed bilingual gold record."""
+    assert scenarios() == _load()
 
 
 @pytest.fixture(scope="module")

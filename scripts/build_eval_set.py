@@ -19,8 +19,8 @@ sys.path.insert(0, str(ROOT))
 from text2sql_agent.sample_db import build_db  # noqa: E402
 
 
-def scenarios():
-    """Return [(id_stem, difficulty, features, requires_order, terms?, zh_q, en_q, gold)]"""
+def _scenario_definitions():
+    """Return scenario definitions used to author the bilingual eval records."""
     return [
         # ---------------------------------------------------------- simple
         ("simple-01", "simple", ["count"], False, None,
@@ -31,7 +31,7 @@ def scenarios():
         ("simple-02", "simple", ["equality_filter"], False, None,
          "北京有多少位客户？",
          "How many customers are from Beijing?",
-         "SELECT COUNT(*) FROM customers WHERE city = '北京'"),
+         "SELECT COUNT(*) FROM customers WHERE city IN ('北京', 'Beijing')"),
 
         ("simple-03", "simple", ["like"], False, None,
          "名称中包含“蓝牙”的商品有多少件？",
@@ -60,7 +60,7 @@ def scenarios():
          "每位客户的下单次数是多少？列出客户姓名和次数。",
          "How many orders has each customer placed? List customer name and count.",
          "SELECT c.name, COUNT(o.order_id) AS order_count "
-         "FROM customers c JOIN orders o ON o.customer_id = c.customer_id "
+         "FROM customers c LEFT JOIN orders o ON o.customer_id = c.customer_id "
          "GROUP BY c.customer_id"),
 
         ("mod-02", "moderate", ["join_three"], False, None,
@@ -116,7 +116,7 @@ def scenarios():
          "SUM(oi.quantity) AS units_sold, "
          "ROUND(SUM(oi.quantity * oi.unit_price), 2) AS sales "
          "FROM orders o JOIN order_items oi ON oi.order_id = o.order_id "
-         "WHERE strftime('%Y', o.order_date) = '2025' "
+         "WHERE strftime('%Y', o.order_date) = '2025' AND o.status != 'cancelled' "
          "GROUP BY month ORDER BY month"),
 
         ("mod-08", "moderate", ["case_when"], False, None,
@@ -190,6 +190,24 @@ def scenarios():
     ]
 
 
+def scenarios():
+    """Return the complete records written to eval/questions.jsonl."""
+    records = []
+    for stem, diff, feats, ordered, terms, zh_q, en_q, gold in _scenario_definitions():
+        for lang, question, parallel_to in (
+                ("zh", zh_q, None), ("en", en_q, f"zh-{stem}")):
+            record = {
+                "id": f"{lang}-{stem}", "lang": lang,
+                "difficulty": diff, "features": feats,
+                "requires_order": ordered, "question": question,
+                "gold_sql": gold, "parallel_to": parallel_to,
+            }
+            if terms:
+                record["terms"] = terms
+            records.append(record)
+    return records
+
+
 def main() -> int:
     tmp = Path(tempfile.mkdtemp()) / "verify.db"
     build_db(tmp)
@@ -200,34 +218,21 @@ def main() -> int:
     out_path.parent.mkdir(exist_ok=True)
     n_bad = 0
     with out_path.open("w", encoding="utf-8") as f:
-        for stem, diff, feats, ordered, terms, zh_q, en_q, gold in scenarios():
+        for rec in scenarios():
             try:
-                cur = con.execute(gold)
+                cur = con.execute(rec["gold_sql"])
                 cols = [d[0] for d in cur.description]
                 rows = cur.fetchall()
             except Exception as exc:                       # noqa: BLE001
-                print(f"[FAIL] {stem}: {exc}")
+                print(f"[FAIL] {rec['id']}: {exc}")
                 n_bad += 1
                 continue
             sample = rows[:3]
             flag = "" if rows else "  <-- EMPTY RESULT"
-            print(f"[ok] {stem}: {len(rows)} rows cols={cols}{flag}")
+            print(f"[ok] {rec['id']}: {len(rows)} rows cols={cols}{flag}")
             for r in sample:
                 print(f"       {r}")
-            for lang, q, pid in (("zh", zh_q, None), ("en", en_q, f"zh-{stem}")):
-                rec = {
-                    "id": f"{lang}-{stem}", "lang": lang,
-                    "difficulty": diff, "features": feats,
-                    "requires_order": ordered, "question": q,
-                    "gold_sql": gold,
-                }
-                if lang == "en":
-                    rec["parallel_to"] = pid
-                else:
-                    rec["parallel_to"] = None
-                if terms:
-                    rec["terms"] = terms
-                f.write(json.dumps(rec, ensure_ascii=False) + "\n")
+            f.write(json.dumps(rec, ensure_ascii=False) + "\n")
     con.close()
     if n_bad:
         print(f"\n{n_bad} scenario(s) FAILED verification")
