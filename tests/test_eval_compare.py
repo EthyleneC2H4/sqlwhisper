@@ -33,6 +33,15 @@ def test_canonical_cell_types():
                for value in (None, 1, 1.5, "value"))
 
 
+def test_blob_cells_do_not_equal_their_text_representation():
+    import sqlite3
+    with sqlite3.connect(':memory:') as db:
+        blob = db.execute("SELECT x'61'").fetchall()
+        text = db.execute('SELECT ?', ("b'a'",)).fetchall()
+    assert rows_equal(blob, blob, requires_order=False)
+    assert not rows_equal(blob, text, requires_order=False)
+
+
 def test_rows_equal_canonicalizes_non_finite_floats_without_raising():
     values = [(float("inf"),), (float("-inf"),), (float("nan"),)]
 
@@ -99,6 +108,217 @@ def test_empty_results_safe():
     assert m["n"] == 0 and m["ex_overall"] == 0.0
 
 
+def test_skipped_or_failed_schema_lookup_counts_as_zero_recall(tmp_path):
+    db = tmp_path / 'db.sqlite'
+    build_db(db)
+    catalog = eval_runner.SchemaIntrospector(db).introspect()
+    sql = 'SELECT COUNT(*) FROM customers'
+    traces = [
+        [{'event':'tool', 'tool':'submit_sql', 'outcome':'success', 'tables':['customers']}],
+        [{'event':'tool', 'tool':'get_schema', 'outcome':'error', 'tables':['customers']}],
+        [{'event':'model', 'usage':{}}],
+    ]
+    recalls = [eval_runner._schema_recall(trace, sql, catalog) for trace in traces]
+    assert recalls == [0.0, 0.0, 0.0]
+    assert eval_runner._schema_recall([], sql, catalog) is None  # unknown legacy trace
+    results = [_qr(str(i), 'en', 'simple', 'exact_pass') for i in range(4)]
+    for result, recall in zip(results, [1.0, *recalls]):
+        result.schema_recall = recall
+    assert compute_metrics(results)['schema_recall'] == 25.0
+
+
+def test_unknown_cost_stays_unknown_in_metrics():
+    results = [_qr("zh-s1", "zh", "simple", "exact_pass", cost=None)]
+
+    assert compute_metrics(results)["cost_usd"] is None
+
+
+def test_metrics_include_schema_recall_repairs_and_model_calls():
+    results = [
+        _qr("zh-s1", "zh", "simple", "exact_pass"),
+        _qr("en-s1", "en", "simple", "wrong_result"),
+    ]
+    results[0].schema_recall = 1.0
+    results[0].repairs = 1
+    results[0].final_repair = True
+    results[0].calls = 2
+    results[0].tool_calls = 3
+    results[1].schema_recall = 0.5
+    results[1].calls = 1
+    results[1].tool_calls = 1
+
+    metrics = compute_metrics(results)
+
+    assert metrics["schema_recall"] == pytest.approx(75.0)
+    assert metrics["repair_rate"] == pytest.approx(50.0)
+    assert metrics["final_repair_success_rate"] == pytest.approx(100.0)
+    assert metrics["total_calls"] == 3
+    assert metrics["avg_calls"] == pytest.approx(1.5)
+    assert metrics["total_tool_calls"] == 4
+    assert metrics["avg_tool_calls"] == pytest.approx(2.0)
+
+
+def test_score_prediction_executes_raw_sql_instead_of_returned_rows(tmp_path):
+    assert hasattr(eval_runner, "score_prediction")
+    score_prediction = eval_runner.score_prediction
+    db = tmp_path / "db.sqlite"
+    build_db(db)
+    config = AgentConfig(
+        db_path=db,
+        catalog_path=Path(__file__).resolve().parents[1] / "data" / "catalog.json",
+    )
+    catalog = eval_runner.SchemaIntrospector(db, config.catalog_path).introspect()
+    executor = eval_runner.ReadOnlyExecutor(db, max_rows=10_000)
+    run = SimpleNamespace(
+        status="success",
+        rows=[(200,)],
+        sql="SELECT COUNT(*) FROM customers LIMIT 200",
+        raw_sql="SELECT 1",
+        attempts=[],
+        total_attempts=1,
+        trace=[],
+        limit_applied=True,
+    )
+    question = {
+        "id": "zh-x1", "lang": "zh", "difficulty": "simple",
+        "requires_order": False, "gold_sql": "SELECT COUNT(*) FROM customers",
+    }
+
+    scored = score_prediction(
+        run, question, [(200,)], catalog=catalog, executor=executor,
+    )
+
+    assert scored.status == "wrong_result"
+    assert scored.raw_sql == "SELECT 1"
+    assert scored.sql == "SELECT COUNT(*) FROM customers LIMIT 200"
+    assert scored.executed_sql == "SELECT COUNT(*) FROM customers LIMIT 200"
+
+
+def test_score_prediction_never_passes_truncated_results(tmp_path):
+    assert hasattr(eval_runner, "score_prediction")
+    score_prediction = eval_runner.score_prediction
+    import sqlite3
+
+    db = tmp_path / "large.sqlite"
+    con = sqlite3.connect(db)
+    con.execute("CREATE TABLE numbers (n INTEGER PRIMARY KEY)")
+    con.executemany("INSERT INTO numbers VALUES (?)", ((i,) for i in range(10_001)))
+    con.commit()
+    con.close()
+    catalog = eval_runner.SchemaIntrospector(db, tmp_path / "missing.json").introspect()
+    executor = eval_runner.ReadOnlyExecutor(db, max_rows=10_000)
+    run = SimpleNamespace(
+        status="success", rows=[], sql="SELECT n FROM numbers", raw_sql="SELECT n FROM numbers",
+        attempts=[], total_attempts=1, trace=[], limit_applied=False,
+    )
+    question = {
+        "id": "en-x1", "lang": "en", "difficulty": "simple",
+        "requires_order": False, "gold_sql": "SELECT n FROM numbers",
+    }
+
+    scored = score_prediction(
+        run, question, [(i,) for i in range(10_001)], catalog=catalog, executor=executor,
+    )
+
+    assert scored.status == "truncated"
+    assert scored.result_truncated is True
+
+
+def test_failed_run_cannot_receive_exact_credit_from_last_raw_sql(tmp_path):
+    db = tmp_path / "db.sqlite"
+    build_db(db)
+    catalog = eval_runner.SchemaIntrospector(db).introspect()
+    executor = eval_runner.ReadOnlyExecutor(db, max_rows=10_000)
+    sql = "SELECT COUNT(*) FROM customers"
+    run = SimpleNamespace(
+        status="failed", raw_sql=sql, sql=sql,
+        attempts=[SimpleNamespace(index=1, outcome="success", sql=sql, detail="")],
+        total_attempts=1, trace=[], limit_applied=False,
+        stop_reason="model_budget",
+    )
+    question = {
+        "id": "en-x1", "lang": "en", "difficulty": "simple",
+        "requires_order": False, "gold_sql": sql,
+    }
+
+    scored = eval_runner.score_prediction(
+        run, question, [(200,)], catalog=catalog, executor=executor,
+    )
+
+    assert scored.status == "execution_failed"
+    assert scored.executable is True
+    assert scored.stop_reason == "model_budget"
+
+
+def test_schema_recall_uses_successful_context_tools_and_excludes_ctes(tmp_path):
+    db = tmp_path / "db.sqlite"
+    build_db(db)
+    catalog = eval_runner.SchemaIntrospector(db).introspect()
+    executor = eval_runner.ReadOnlyExecutor(db, max_rows=10_000)
+    gold_sql = (
+        "WITH selected AS (SELECT * FROM customers) "
+        "SELECT COUNT(*) FROM selected"
+    )
+    run = SimpleNamespace(
+        status="success", raw_sql=gold_sql, sql=gold_sql,
+        attempts=[SimpleNamespace(index=1, outcome="success", sql=gold_sql, detail="")],
+        total_attempts=1, limit_applied=False, stop_reason="finished",
+        trace=[
+            {"event": "context", "tables": [], "sources": []},
+            {"event": "tool", "tool": "list_tables", "outcome": "success",
+             "tables": ["orders"]},
+            {"event": "tool", "tool": "get_schema", "outcome": "error",
+             "tables": ["customers"]},
+            {"event": "tool", "tool": "search_context", "outcome": "success",
+             "tables": ["customers"], "sources": ["schema:test"]},
+        ],
+    )
+    question = {
+        "id": "en-x1", "lang": "en", "difficulty": "simple",
+        "requires_order": False, "gold_sql": gold_sql,
+    }
+
+    scored = eval_runner.score_prediction(
+        run, question, [(200,)], catalog=catalog, executor=executor,
+    )
+
+    assert scored.schema_recall == 1.0
+
+
+def test_initial_repair_scoring_prefers_raw_submit_trace_sql(tmp_path):
+    db = tmp_path / "db.sqlite"
+    build_db(db)
+    catalog = eval_runner.SchemaIntrospector(db).introspect()
+    executor = eval_runner.ReadOnlyExecutor(db, max_rows=10_000)
+    gold_sql = "SELECT COUNT(*) FROM customers"
+    run = SimpleNamespace(
+        status="success", raw_sql=gold_sql, sql=gold_sql,
+        attempts=[
+            SimpleNamespace(index=1, outcome="validation_failed",
+                            sql=gold_sql + " LIMIT 200", detail="read only"),
+            SimpleNamespace(index=2, outcome="success", sql=gold_sql, detail=""),
+        ],
+        total_attempts=2, limit_applied=False, stop_reason="finished",
+        trace=[
+            {"event": "tool", "tool": "submit_sql", "outcome": "validation_failed",
+             "arguments": {"sql": "DELETE FROM customers"}},
+            {"event": "tool", "tool": "submit_sql", "outcome": "success",
+             "arguments": {"sql": gold_sql}},
+        ],
+    )
+    question = {
+        "id": "en-x1", "lang": "en", "difficulty": "simple",
+        "requires_order": False, "gold_sql": gold_sql,
+    }
+
+    scored = eval_runner.score_prediction(
+        run, question, [(200,)], catalog=catalog, executor=executor,
+    )
+
+    assert scored.initial_exact is None
+    assert scored.final_repair is True
+
+
 # ------------------------------------------------------------------ report
 def test_render_markdown_contains_panels():
     results = [_qr("zh-s1", "zh", "simple", "exact_pass"),
@@ -112,6 +332,27 @@ def test_render_markdown_contains_panels():
     assert "exact_pass" in md or "EX" in md
     assert "claude-opus-5" in md
     assert "zh-m1" in md          # failure case section lists the id
+
+
+def test_render_markdown_shows_mode_and_per_question_differences():
+    workflow = _qr("en-s1", "en", "simple", "exact_pass")
+    workflow.mode = "workflow"
+    workflow.calls = 1
+    workflow.tool_calls = 1
+    agent = _qr("en-s1", "en", "simple", "wrong_result")
+    agent.mode = "agent"
+    agent.calls = 3
+    agent.tool_calls = 5
+    results = [workflow, agent]
+
+    markdown = render_markdown(results, env={}, metrics=compute_metrics(results))
+
+    assert "## Mode 对比" in markdown
+    assert "| workflow | 1 | 100.0%" in markdown
+    assert "| agent | 1 | 0.0%" in markdown
+    assert "## 逐题状态" in markdown
+    assert "| en-s1 | workflow | exact_pass |" in markdown
+    assert "| en-s1 | agent | wrong_result |" in markdown
 
 
 # ------------------------------------------------------- dry-run self check

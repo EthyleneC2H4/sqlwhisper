@@ -1,0 +1,13 @@
+{
+  "database": "Chinook 1.4.5",
+  "repository": "https://github.com/lerocha/chinook-database",
+  "commit": "7f67772503d71ba90f19283c38e93923addb43fa",
+  "source_path": "ChinookDatabase/DataSources/Chinook_Sqlite.sql",
+  "source_url": "https://raw.githubusercontent.com/lerocha/chinook-database/7f67772503d71ba90f19283c38e93923addb43fa/ChinookDatabase/DataSources/Chinook_Sqlite.sql",
+  "source_sha256": "caf31d698a4a79c628215b552dfe6575e71be052ae02b8f18e763498f55f5d44",
+  "compressed_file": "Chinook_Sqlite.sql.gz",
+  "compressed_sha256": "9c84cbb8f601d988553377d3c4a47181cf39a461de0d3e662d05fd8e96398590",
+  "compression": "gzip -n -9",
+  "license_file": "LICENSE.chinook.md",
+  "license_sha256": "5064d720db431474b0a0b0cef9d2b5e362b6c6f80602b35c6443b07cbc979f77"
+}

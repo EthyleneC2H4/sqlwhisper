@@ -102,6 +102,25 @@ def test_single_attempt_success(env):
     assert result.status == "success"
     assert result.total_attempts == 1
     assert result.confidence == "high"
+    assert result.raw_sql == _GOOD['sql']
+    assert result.limit_applied and result.mode == 'workflow'
+    assert result.run_id and result.stop_reason == 'finished' and result.trace
+
+
+def test_optional_model_summary_is_included_in_trace_usage(env):
+    class WithSummary(ScriptedLLM):
+        def generate_text(self, *, model, **kwargs):
+            self.usage.record(model=model, input_tokens=25, output_tokens=8)
+            return 'There are 200 customers.'
+
+    cfg, _ = env
+    cfg.summary_mode = 'llm'
+    result = Text2SQLPipeline(cfg, client=WithSummary([_GOOD])).run('Count customers')
+    events = [event for event in result.trace if event['event'] == 'model']
+    assert len(events) == result.usage_snapshot['calls'] == 2
+    assert events[-1]['stage'] == 'summary'
+    assert events[-1]['usage']['total_tokens'] == 33
+    assert sum(event['usage']['total_tokens'] for event in events) == result.usage_snapshot['total_tokens']
 
 
 def test_exhausted_attempts_fails_and_records(env):

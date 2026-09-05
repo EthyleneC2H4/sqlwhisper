@@ -9,6 +9,7 @@ import sys
 from pathlib import Path
 
 from .config import AgentConfig, has_provider_key
+from .context import ContextService, resolve_context
 from .pipeline import PipelineResult, Text2SQLPipeline
 
 
@@ -16,9 +17,11 @@ from .pipeline import PipelineResult, Text2SQLPipeline
 def _format_result(res: PipelineResult) -> str:
     usage = res.usage_snapshot or {}
     lines = [f"答案: {res.answer}", "", f"SQL: {res.sql or '-'}"]
+    cost = usage.get('cost_usd')
+    cost_text = f'${cost:.4f}' if cost is not None else '未知'
     stats = (f"耗时 {res.elapsed_s:.1f}s · 尝试 {res.total_attempts} 次"
              f" · tokens {usage.get('total_tokens', 0)}"
-             f" · 成本 ≈ ${usage.get('cost_usd', 0):.4f}")
+             f" · 成本 ≈ {cost_text} · 模式 {res.mode}")
     if res.status != "success":
         stats += f" · 状态 {res.status}"
     lines += ["", stats]
@@ -32,12 +35,28 @@ def _cmd_ask(args: argparse.Namespace) -> int:
               "参见 .env.example）", file=sys.stderr)
         return 1
 
-    if args.db:
-        config.db_path = Path(args.db)
-
     try:
-        pipeline = Text2SQLPipeline(config)
+        if args.db:
+            if config.context_path or args.context:
+                raise ValueError('--db cannot be combined with a context manifest')
+            config.db_path = Path(args.db)
+        config = resolve_context(config, args.context)
+        if args.no_values:
+            config.enable_value_search = False
+        if args.summary:
+            config.summary_mode = args.summary
+        if args.mode == 'workflow':
+            pipeline = Text2SQLPipeline(config)
+        else:
+            from .runner import make_runner
+            pipeline = make_runner(config, args.mode)
         result = pipeline.run(args.question, execute=not args.no_execute)
+        if args.trace:
+            path = Path(args.trace)
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(json.dumps({'run_id':result.run_id, 'mode':result.mode,
+                                       'stop_reason':result.stop_reason, 'trace':result.trace},
+                                      ensure_ascii=False, indent=2, default=str) + '\n', encoding='utf-8')
     except Exception as exc:                                   # noqa: BLE001
         print(f"error: {exc}", file=sys.stderr)
         return 1
@@ -90,7 +109,33 @@ def _cmd_eval(args: argparse.Namespace) -> int:
         argv += ["--dry-run"]
     if args.pace_s:
         argv += ["--pace-s", str(args.pace_s)]
+    if args.modes:
+        argv += ['--modes', *args.modes]
+    for name in ('context', 'memory_snapshot', 'summary'):
+        value = getattr(args, name, None)
+        if value:
+            argv += ['--' + name.replace('_', '-'), str(value)]
+    if args.no_values:
+        argv.append('--no-values')
     return eval_main(argv)
+
+
+def _cmd_memory(args: argparse.Namespace) -> int:
+    try:
+        context = ContextService(resolve_context(AgentConfig.load(), args.context))
+        store = context.memory_store()
+        if store is None:
+            raise ValueError('the selected context has no learnings_path')
+        if args.memory_command == 'list':
+            payload = store.all_records()
+        else:
+            status = 'approved' if args.memory_command == 'approve' else 'rejected'
+            payload = store.review(args.record_id, status, context.catalog)
+        print(json.dumps(payload, ensure_ascii=False, indent=2))
+        return 0
+    except (ValueError, OSError) as exc:
+        print(f'error: {exc}', file=sys.stderr)
+        return 1
 
 
 # ------------------------------------------------------------------- main
@@ -102,6 +147,11 @@ def build_parser() -> argparse.ArgumentParser:
     p_ask = sub.add_parser("ask", help="用自然语言提问并执行查询")
     p_ask.add_argument("question", help="自然语言问题（中文或英文）")
     p_ask.add_argument("--db", help="覆盖数据库路径（默认 data/ecommerce.db）")
+    p_ask.add_argument('--context', help='数据库上下文清单 JSON')
+    p_ask.add_argument('--mode', choices=('workflow','agent','langgraph'), default='workflow')
+    p_ask.add_argument('--trace', help='导出公开执行轨迹 JSON')
+    p_ask.add_argument('--no-values', action='store_true', help='禁用 Agent 值检索工具')
+    p_ask.add_argument('--summary', choices=('local','llm'), help='默认确定性回答，可选模型润色')
     p_ask.add_argument("--json", action="store_true",
                        help="以 JSON 输出完整 PipelineResult")
     p_ask.add_argument("--no-execute", action="store_true",
@@ -121,13 +171,26 @@ def build_parser() -> argparse.ArgumentParser:
                         help="仅自检 gold SQL，不调用 API")
     p_eval.add_argument("--pace-s", type=float,
                         help="题目之间的间隔秒数（免费档 RPM 限速建议 10）")
+    p_eval.add_argument('--modes', nargs='+', help='比较模式，逗号或空格分隔')
+    p_eval.add_argument('--context')
+    p_eval.add_argument('--no-values', action='store_true')
+    p_eval.add_argument('--memory-snapshot')
+    p_eval.add_argument('--summary', choices=('local','llm'))
+
+    p_memory = sub.add_parser('memory', help='查看、批准或拒绝 SQL 学习记录（无需 API 密钥）')
+    memory_sub = p_memory.add_subparsers(dest='memory_command', required=True)
+    for command in ('list', 'approve', 'reject'):
+        memory_parser = memory_sub.add_parser(command)
+        memory_parser.add_argument('--context')
+        if command != 'list':
+            memory_parser.add_argument('record_id')
 
     return parser
 
 
 def main(argv: list[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
-    handlers = {"ask": _cmd_ask, "init-db": _cmd_init_db, "eval": _cmd_eval}
+    handlers = {"ask": _cmd_ask, "init-db": _cmd_init_db, "eval": _cmd_eval, 'memory':_cmd_memory}
     return handlers[args.command](args)
 
 

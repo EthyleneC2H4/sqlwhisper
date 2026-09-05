@@ -1,38 +1,36 @@
-# 调研报告 4/5：Agent 编排框架对比（2026-08）
+# 调研 4/5：编排方式与可比实验
 
-> 来源：并行调研 agent「框架对比」· 2026-08-26
+> 观察日期：2026-09-05。早期报告把框架选择写成“手写循环胜出”的绝对结论；当前实现
+> 已修正为三种可运行模式，由同一评测协议比较。
 
-## 裁决：手写循环胜出
+## 外部来源
 
-**anthropic SDK messages API + 自研状态机**（显式 stage 枚举 + `while` 检查 `stop_reason == "tool_use"` 的工具循环）。
+[LangGraph 官方概览](https://docs.langchain.com/oss/python/langgraph/overview) 将 LangGraph
+定义为面向长时、stateful agent 的低层 orchestration framework/runtime，核心能力包括
+durable execution、human-in-the-loop 与 memory。官方同时说明可以不依赖 LangChain 使用。
 
-理由：
-1. 本项目本质是**确定性 workflow**（intent→linking→生成→校验→沙箱→自纠错→总结全是固定阶段，自纠错是有界循环），非开放式 agent——Anthropic《Building Effective Agents》划定此类场景直接 API 组合即可，graph 框架留给动态分支/长时恢复
-2. 三项硬需求（从零开始、最小依赖、完全可控）与 LangGraph 的 StateGraph DSL、checkpointer 后端、LangSmith 观测栈正面冲突
-3. LangGraph 官方 RFC #6617 承认 `create_react_agent` 在生产中需用户自补 retry、loop detection、validation——核心可靠性代码反正要手写，不如全程手写，省掉整层抽象税
-4. 先例充分：text2sql-framework（PyPI）原生 loop 直接跑 raw Anthropic SDK 明确 no LangChain；CallSphere 教程有完整手写循环骨架（tool_use 循环 + `is_error: True` 自纠错 + 只读拦截）；Anthropic 官方 cookbook 有 Text-to-SQL 指南背书
+[LangGraph Graph API](https://docs.langchain.com/oss/python/langgraph/graph-api) 把工作流表达为
+State、Nodes 和 Edges，并以 `StateGraph` 作为主要 graph class。这些能力说明 LangGraph
+可以表达本项目循环，但不能证明它在准确率、时延或可维护性上必然优于或劣于手写循环。
 
-## 对比表
+## 本仓库可观察行为
 
-| 方案 | 结论 | 核心理由 |
+| 模式 | 控制结构 | 共享部分 |
 |---|---|---|
-| 手写循环 | ✅ 推荐 | 固定管线+有界循环零抽象税；调试=读自己的代码 |
-| LangGraph | ❌ | 能力过剩：checkpointer/HITL/动态分支全用不上 |
-| Pydantic AI | 备选 | 唯一合格替补，但仍多一层 API 抽象 |
-| LlamaIndex | ❌ | RAG 连接器见长，编排层是配角 |
-| DSPy | ❌ | prompt 编译范式，管调优不管运行时编排 |
-| smolagents | ❌ | CodeAgent 让模型执行 Python，DB 只读场景权限风险高 |
+| `workflow` | 固定 Python 阶段和最多 3 次生成/修复 | context、SQL validation/execution、result、summary |
+| `agent` | 原生 tool-call `while` 循环 | 六个工具、prompt、dispatch、8/12/3/120 预算 |
+| `langgraph` | `StateGraph` 的 decision/tools 节点与条件边 | 与 `agent` 相同的 decision 和 dispatch 函数 |
 
-LangGraph 成熟度补充：2025-10 发布 1.0 stable（现 1.2 line），月下载 ~9000 万，Uber/LinkedIn/Klarna/JPMorgan 生产采用——问题不是"不稳定"而是**匹配度**：官方自认中等复杂 workflow 需资深开发 2–4 周上手；调试依赖付费 LangSmith；社区实测去掉中间层后有人提速 40%。
+LangGraph 通过 `uv sync --extra langgraph` 可选安装，基础运行不导入它。当前图没有持久
+checkpoint；它的作用是提供编排对照，而不是启用 LangGraph 的全部产品能力。
 
-## 推荐依赖清单
+`agent` 和 `langgraph` 都依赖 provider/model 的原生工具调用。模型没有该能力、未返回工具、
+返回畸形参数、重复调用或用尽预算时，运行记录明确 stop reason。系统不会把普通文本当作
+数据库答案。
 
-```
-anthropic    # Messages API + tool use
-sqlglot      # SQL 解析/静态校验/dialect 处理（比 sqlparse 严格）
-sqlite3      # stdlib；只读沙箱：connect("file:x.db?mode=ro", uri=True)
-pydantic     # 可选：LLM JSON 输出 schema 校验
-pytest       # dev-only
-```
+## 本仓库设计默认值
 
-不装：langgraph、langchain、llama-index、dspy、smolagents、pydantic-ai。
+默认模式仍是 `workflow`，原因是行为固定、基础依赖更少，适合作为对照。`agent` 用来观察
+模型自主 schema/value 探索；`langgraph` 用来隔离框架编排本身。选择结论必须来自
+`docs/experiments.md` 的同模型、同题集、同上下文 comparison 工件。框架文档或社区用量
+不能替代本地实验。

@@ -1,8 +1,8 @@
 """Answer summarization: turn the executed result into a natural answer.
 
-Empty results are answered locally (deterministic, zero-cost); otherwise a
-fast-model call renders the numbers. The summarizer may only cite numbers
-present in the result set -- enforced by prompt contract.
+The default renderer displays observed rows deterministically. The optional
+model summarizer is prompted to stay grounded in those rows; its factual
+accuracy is not guaranteed by the prompt.
 """
 
 from __future__ import annotations
@@ -15,6 +15,30 @@ from .llm import ClaudeClient
 
 _CJK_RE = re.compile(r"[一-鿿]")
 MAX_DISPLAY_ROWS = 20
+
+
+def validated_answer(question: str, sql: str) -> str:
+    return (f"SQL 已生成并通过静态校验（未执行）：\n{sql}" if detect_language(question) == 'zh'
+            else f"SQL generated and statically validated (not executed):\n{sql}")
+
+
+class LocalAnswerSummarizer:
+    """Deterministic default: show observed data without another model call."""
+    def __init__(self, config):
+        self.config = config
+
+    def summarize(self, *, question: str, exec_result: ExecResult, sql: str) -> str:
+        zh = detect_language(question) == 'zh'
+        head = (f'查询返回 {exec_result.row_count} 行。' if zh
+                else f'The query returned {exec_result.row_count} row(s).')
+        if exec_result.empty:
+            return head + ('没有匹配的数据。' if zh else ' No matching data.')
+        if exec_result.truncated or exec_result.row_count >= self.config.max_rows:
+            head += ('结果受行数上限限制。' if zh else ' A row limit applies to this result.')
+        if len(exec_result.rows) > MAX_DISPLAY_ROWS:
+            head += (f'以下展示前 {MAX_DISPLAY_ROWS} 行。' if zh
+                     else f' Showing the first {MAX_DISPLAY_ROWS} rows.')
+        return head + '\n' + _render_table(exec_result)
 
 
 def detect_language(text: str) -> str:

@@ -1,3 +1,5 @@
+import time
+
 import pytest
 
 from text2sql_agent.linking import tokenize
@@ -55,15 +57,23 @@ def test_missing_file_raises(tmp_path):
         FewShotRetriever([tmp_path / "nope.jsonl"])
 
 
-def test_merges_multiple_sources(tmp_path):
+def test_few_shot_files_have_explicit_size_limit_and_deadline(tmp_path):
+    path = tmp_path / 'pool.jsonl'
+    path.write_bytes(b'x' * (1024 * 1024 + 1))
+    with pytest.raises(ValueError, match='few-shot.*1048576'):
+        FewShotRetriever([path])
+    with pytest.raises(TimeoutError, match='deadline'):
+        FewShotRetriever([path], deadline=time.monotonic() - 1)
+
+
+def test_raw_learned_source_cannot_bypass_review(tmp_path):
     f1 = tmp_path / "seed.jsonl"
     f2 = tmp_path / "learned.jsonl"
     f1.write_text(_dumps({"question": "a 问题", "sql": "SELECT 1"}), encoding="utf-8")
     f2.write_text(_dumps({"question": "b 问题", "sql": "SELECT 2",
                           "source": "learned"}), encoding="utf-8")
     exs = FewShotRetriever([f1, f2]).retrieve("b 相关", k=5)
-    sources = {e.source for e in exs}
-    assert any(e.sql == "SELECT 2" and e.source == "learned" for e in exs)
+    assert exs == []
 
 
 def test_learning_records_skip_unsuccessful_and_malformed_rows(tmp_path):
@@ -84,7 +94,6 @@ def test_learning_records_skip_unsuccessful_and_malformed_rows(tmp_path):
 
     assert [(example.question, example.sql, example.source) for example in examples] == [
         ("seed question", "SELECT 1", "seed"),
-        ("valid learned", "SELECT 4", "learned"),
     ]
 
 
@@ -95,7 +104,9 @@ def test_retriever_keeps_only_the_most_recent_500_successful_learnings(tmp_path)
         for i in range(501)
     ), encoding="utf-8")
 
-    examples = FewShotRetriever([learned])._examples
+    examples = FewShotRetriever([learned], approved_examples=[
+        Example(f'question {i}', f'SELECT {i}', 'learned')
+        for i in reversed(range(501))])._examples
 
     assert len(examples) == 500
     assert all(example.source == "learned" for example in examples)
@@ -111,7 +122,9 @@ def test_retriever_uses_newest_duplicate_learning_question(tmp_path):
         _dumps({"question": "monthly sales", "sql": "SELECT new", "ok": True}),
     ]), encoding="utf-8")
 
-    examples = FewShotRetriever([learned])._examples
+    examples = FewShotRetriever([learned], approved_examples=[
+        Example('monthly sales', 'SELECT new', 'learned'),
+        Example('monthly sales', 'SELECT old', 'learned')])._examples
 
     assert [(example.question, example.sql) for example in examples] == [
         ("monthly sales", "SELECT new"),

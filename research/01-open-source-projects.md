@@ -1,70 +1,40 @@
-# 调研报告 1/5：Text2SQL 开源项目全景（2026-08）
+# 调研 1/5：开源 Text-to-SQL 项目模式
 
-> 来源：并行调研 agent「开源项目」· 2026-08-26 · 基于 GitHub API 星标与仓库活跃度
+> 观察日期：2026-09-05。项目状态会变化；这里不维护 star 排名，也不把外部项目的
+> 自述当成本仓库实测结果。
 
-## Snapshot
+## 外部观察
 
-| Project | Repo | Stars | License | Status |
-|---|---|---|---|---|
-| Chat2DB | OtterMind/Chat2DB | ~28k | Modified Apache-2.0 (v5.3.0+) | Active |
-| Vanna | vanna-ai/vanna | ~23.8k | MIT | **Archived Mar 29, 2026** |
-| PandaAI | sinaptik-ai/pandas-ai | ~23.8k | MIT + proprietary ee/ | Slowing |
-| DB-GPT | eosphoros-ai/DB-GPT | ~19.8k | MIT | Active |
-| WrenAI | Canner/WrenAI | ~17.4k | Apache-2.0 core / AGPL app | Very active |
-| SQLChat | sqlchat/sqlchat | ~5.8k | MIT | Slowing |
-| SuperSonic | tencentmusic/supersonic | ~5k | Apache-2.0 + conditions | Active |
-| SQLBot | dataease/SQLBot | ~6.7k | GPLv3 + restrictions | Very active |
-| WhoDB | clidey/whodb | ~5k | Apache-2.0 | Active |
-| Dataherald | Dataherald/dataherald | ~3.6k | Apache-2.0 | **Dead since Jul 2024** |
-| Dash | agno-agi/dash | ~2.3k | Apache-2.0 | New (Jan 2026), active |
+- [Agno Dash](https://github.com/agno-agi/dash) 把 table usage、人工注释、已知查询、
+  机构知识、learnings 与 runtime context 分成六层。其 learnings 会自动保存错误模式与
+  修复，说明“上下文”和“运行后记忆”应当作为独立数据来管理。
+- [WrenAI](https://github.com/Canner/WrenAI) 当前将自身描述为供 Agent 使用的 open
+  context layer，强调可版本化的业务语义、示例、memory、governance、schema retrieval、
+  value profiling 与 eval runner。2026-05 后 engine 已合并进同一仓库，因此旧的
+  `wren-engine`/WrenAI 二分描述已经过时。
+- [Vanna](https://github.com/vanna-ai/vanna) 的 GitHub 仓库由 owner 于
+  **2026-03-29** 归档并设为只读。它把 DDL、文档和 question-SQL 对作为可检索训练材料的
+  模式仍有参考价值，但归档状态不能用来推断该模式本身的优劣。
 
-## 关键项目画像
+这些项目的产品规模、权限模型和数据源范围与本仓库不同；本报告不复述易变的连接器数量、
+活跃度标签或 leaderboard 宣称。
 
-### WrenAI（最成熟开源 GenBI）
-- 语义层 MDL (Modeling Definition Language) + Wren Engine；22+ 数据源
-- 索引 question-SQL 对、instructions、docs 供检索；输出 SQL+表+图表
-- 差异化：治理（governed T2SQL）、非结构化文档入上下文、引擎级语义而非纯 prompt grounding
+## 本仓库可观察行为
 
-### DB-GPT
-- AWEL（DAG 工作流编排框架）、SMMF 多模型管理、RAG 框架、GPT-Vis
-- 分析 = plan → tool-call → sandbox-execute 循环，不是一次性 SQL
-- DB-GPT-Hub 微调套件
+sqlwhisper 已实现 database-scoped context：实时 schema metadata、可选 catalog/glossary、
+种子 few-shot 与审核后的 runtime memory。三种模式共享 `ContextService` 和只读
+`SQLService`。上下文从 manifest 解析；静态 sidecar 各限 1 MiB，memory 限 8 MiB 与
+10,000 条非空审计记录，Agent 读取还受总截止时间约束。
 
-### Vanna.AI（已归档，模式长存）
-- RAG-only 无微调：训练 = 存三类工件 **DDL、文档、question-SQL 对** 到向量库
-- 每个问题检索后构建 prompt；可插拔 LLM
-- 教训：RAG 训练模式存活，公司转向闭源云服务
+运行时成功记录默认 `unverified`。人工批准/拒绝写入 append-only audit event；批准绑定
+原记录内容摘要，并要求 database ID 和 schema fingerprint 匹配。这个行为比 Dash 的自动
+学习更保守，目的是让记忆实验可审核、可复现。
 
-### SuperSonic（腾讯音乐 ChatBI）
-- Headless BI：先定义语义模型（指标/维度/标签）
-- LLM 输出中间语言 S2SQL，**语义层编译器确定性地编译 joins/派生公式**——不让 LLM 直接写高级 SQL
-- 值词典 + 术语映射降低幻觉
+## 本仓库设计默认值
 
-### Dataherald（已死但有价值）
-- 核心：按数据库嵌入检索 golden verified question-SQL 对 + 管理 curate 工作流 + confidence scoring
+- 小而明确的上下文清单代替完整语义层产品。
+- 词法检索、业务术语和已验证 SQL 示例是学习实验的最小组合。
+- 记忆必须经人工审核；不会把一次成功执行自动当作可信知识。
+- 所有 SQL 都进入同一静态校验与只读执行边界，编排模式不能绕过。
 
-### 新兴项目（2025–2026）
-- **SQLBot**（DataEase）：FastAPI+LangChain+pgvector RAG、术语库、MCP service——中文生态生产级 ChatBI 最佳参考
-- **Dash**（Agno）：六层接地上下文 + **Learnings 存储（错误模式与修复）** + diagnose→fix→save 学习循环——最清晰的自改进记忆架构
-- **QueryWeaver**（FalkorDB）：schema 表示为图，图驱动的 schema linking
-- **databao-agent**（JetBrains）：Spider 2.0 DBT track 第一；Vega-Lite 图表
-- **text2sql-framework**：极简主义 agent 只给一个 execute_sql 工具自行探索 schema 并自纠错
-
-## 可采纳的十大模式
-
-1. **在语义层而非裸 DDL 上生成**（WrenAI MDL、SuperSonic）：版本化指标/维度定义、列描述、同义词、join paths
-2. **向量检索三类工件**：DDL、文档、verified question-SQL 对（Vanna 模式 + Dataherald curate 流程）
-3. **必须闭环执行**：sqlglot/EXPLAIN 校验 → 只读执行 → 错误回喂修复 → 有界重试；单工具探索式 agent 已胜过固定流水线
-4. **把学习持久化为数据**：错误模式/修复存储，每次查询前查阅、失败后更新（Dash）
-5. **少量干净工具**（list_tables/get_schema/run_query/make_chart）由图框架编排
-6. **宽 schema 结构化表示**：图索引 schema linking + 列值采样 + 术语词典注入 prompt
-7. **可视化一等公民**：声明式图表 spec（Vega-Lite/ECharts）而非临时绘图代码
-8. **治理从第一天开始**：只读 DB 角色、审计日志
-9. **原生 MCP**：既作为 MCP server 暴露也消费 MCP 知识源
-10. **LLM 藏在抽象层后**：不绑定单一厂商（Vanna 归档是前车之鉴）
-
-## 对本项目的直接启示
-
-- 必做：question-SQL few-shot 检索、执行反馈自纠错、错误模式学习存储（Dash 模式的轻量版）
-- 选做（视规模）：语义层（本项目样例库小，DDL+注释即可）、图索引 schema linking
-- 架构参照：text2sql-framework 的极简单工具循环 vs 传统固定流水线——需结合方法论文报告定夺
+这些是本地设计选择，不表示所有 Text-to-SQL 系统都应采用相同架构。

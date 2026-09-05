@@ -75,11 +75,19 @@ def test_large_catalog_prunes_via_fk_closure():
     # question references dim_customer's column prefix
     picked = linker.select_tables("show customers grouped by dc_name_0", cat)
     assert "dim_customer" in picked
-    assert "sales_fact" in picked       # one-hop FK neighbour pulled in
+    assert "sales_fact" not in picked   # one relevant seed needs no connecting path
     assert "unrelated_log" not in picked
 
 
-def test_no_hit_falls_back_to_all():
+def test_no_hit_returns_no_schema_for_directory_exploration():
     cat = _big_catalog()
     linker = SchemaLinker(full_budget=50)
-    assert linker.select_tables("完全无关词组 xyzzy", cat) == cat.table_names()
+    assert linker.select_tables("完全无关词组 xyzzy", cat) == set()
+
+
+def test_long_fk_chain_does_not_expand_unrelated_connected_tables():
+    tables = {n: _fake_table(n, 'column', 20, (("column_1", nxt, "column_0"),) if nxt else ())
+              for n, nxt in [('alpha','bridge'), ('bridge','omega'), ('omega','audit'), ('audit',None)]}
+    cat = DatabaseCatalog(Path('fake.db'), tables)
+    assert SchemaLinker(50).select_tables('alpha omega', cat) == {'alpha','bridge','omega'}
+    assert SchemaLinker(50).select_tables('alpha', cat) == {'alpha'}

@@ -1,0 +1,8 @@
+{
+  "database_id": "chinook",
+  "db_path": "chinook.db",
+  "catalog_path": "catalog.json",
+  "glossary_path": "glossary.md",
+  "few_shot_path": "few_shot.jsonl",
+  "learnings_path": "learnings.jsonl"
+}

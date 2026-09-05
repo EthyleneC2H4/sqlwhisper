@@ -1,17 +1,25 @@
-"""Database schema introspection and M-Schema rendering.
+"""Database schema introspection and compact M-Schema-style rendering.
 
-M-Schema is the semi-structured schema serialization introduced by XiYan-SQL
-(research/03): hierarchical, comment-annotated, with sampled values -- shown
-to beat plain DDL prompts for Text2SQL accuracy.
+Introspection is metadata-only by default. Value sampling and row counts are
+explicit opt-ins; this module makes no local accuracy claim for the rendering.
 """
 
 from __future__ import annotations
 
+import hashlib
 import json
 import sqlite3
+import time
+from collections.abc import Iterable
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Iterable
+
+MAX_CATALOG_BYTES = 1024 * 1024
+
+
+def _check_deadline(deadline: float) -> None:
+    if time.monotonic() >= deadline:
+        raise TimeoutError('schema introspection deadline exceeded')
 
 
 @dataclass(frozen=True)
@@ -23,7 +31,7 @@ class ColumnInfo:
     pk: bool
     comment: str | None = None
     samples: tuple[str, ...] = ()
-    distinct_count: int = 0
+    distinct_count: int | None = None
 
 
 @dataclass(frozen=True)
@@ -32,7 +40,7 @@ class TableInfo:
     comment: str | None
     columns: tuple[ColumnInfo, ...]
     fks: tuple[tuple[str, str, str], ...]  # (column, ref_table, ref_column)
-    row_count: int
+    row_count: int | None
 
 
 @dataclass(frozen=True)
@@ -53,40 +61,83 @@ class DatabaseCatalog:
     def total_columns(self) -> int:
         return sum(len(t.columns) for t in self.tables.values())
 
+    def schema_fingerprint(self) -> str:
+        structure = [
+            (name, [(c.name, c.data_type, c.nullable, c.default, c.pk) for c in t.columns],
+             sorted(t.fks)) for name, t in sorted(self.tables.items())
+        ]
+        return hashlib.sha256(json.dumps(structure, ensure_ascii=False).encode()).hexdigest()
+
+
+def quote_identifier(name: str) -> str:
+    return '"' + name.replace('"', '""') + '"'
+
+
+def readonly_uri(path: Path) -> str:
+    return path.resolve().as_uri() + '?mode=ro'
+
 
 class SchemaIntrospector:
     """Reads the live SQLite catalog plus a sidecar JSON of Chinese comments."""
 
-    def __init__(self, db_path: Path, catalog_path: Path | None = None):
+    def __init__(self, db_path: Path, catalog_path: Path | None = None, *,
+                 sample_values: bool = False, include_stats: bool = False,
+                 timeout_s: float = 30.0,
+                 comments: dict | None = None):
         self.db_path = Path(db_path)
         self.catalog_path = Path(catalog_path) if catalog_path else None
+        self.sample_values = sample_values
+        self.include_stats = include_stats
+        self.timeout_s = timeout_s
+        self.comments = comments
 
-    def _load_comments(self) -> dict:
+    def _load_comments(self, deadline: float) -> dict:
+        _check_deadline(deadline)
+        if self.comments is not None:
+            return self.comments
         if not self.catalog_path or not self.catalog_path.is_file():
+            _check_deadline(deadline)
             return {}
-        return json.loads(self.catalog_path.read_text(encoding="utf-8")).get("tables", {})
+        with self.catalog_path.open('rb') as stream:
+            raw = stream.read(MAX_CATALOG_BYTES + 1)
+        _check_deadline(deadline)
+        if len(raw) > MAX_CATALOG_BYTES:
+            raise ValueError(
+                f'catalog sidecar exceeds {MAX_CATALOG_BYTES} bytes: {self.catalog_path}')
+        parsed = json.loads(raw.decode('utf-8'))
+        _check_deadline(deadline)
+        return parsed.get("tables", {})
 
-    def introspect(self) -> DatabaseCatalog:
-        comments = self._load_comments()
-        con = sqlite3.connect(f"file:{self.db_path}?mode=ro", uri=True)
+    def introspect(self, *, deadline: float | None = None) -> DatabaseCatalog:
+        own_deadline = time.monotonic() + self.timeout_s
+        deadline = own_deadline if deadline is None else min(deadline, own_deadline)
+        _check_deadline(deadline)
+        comments = self._load_comments(deadline)
+        _check_deadline(deadline)
+        con = sqlite3.connect(readonly_uri(self.db_path), uri=True, timeout=self.timeout_s)
+        con.set_progress_handler(lambda: int(time.monotonic() >= deadline), 1000)
         try:
-            names = [
-                r[0]
-                for r in con.execute(
-                    "SELECT name FROM sqlite_master "
-                    "WHERE type='table' AND name NOT LIKE 'sqlite_%' ORDER BY name"
-                )
-            ]
+            names = []
+            for row in con.execute(
+                "SELECT name FROM sqlite_master "
+                "WHERE type='table' AND name NOT LIKE 'sqlite_%' ORDER BY name"
+            ):
+                _check_deadline(deadline)
+                names.append(row[0])
             tables: dict[str, TableInfo] = {}
             for tname in names:
+                _check_deadline(deadline)
                 tcom = comments.get(tname, {}).get("comment")
                 ccoms: dict[str, str] = comments.get(tname, {}).get("columns", {})
 
                 cols: list[ColumnInfo] = []
                 for _, cname, ctype, notnull, dflt, pk in con.execute(
-                    f'PRAGMA table_info("{tname}")'
+                    f'PRAGMA table_info({quote_identifier(tname)})'
                 ):
-                    samples, distinct = self._sample_column(con, tname, cname)
+                    _check_deadline(deadline)
+                    samples = (self._sample_column(con, tname, cname,
+                                                   deadline=deadline)
+                               if self.sample_values else ())
                     cols.append(
                         ColumnInfo(
                             name=cname,
@@ -96,37 +147,49 @@ class SchemaIntrospector:
                             pk=bool(pk),
                             comment=ccoms.get(cname),
                             samples=samples,
-                            distinct_count=distinct,
+                            distinct_count=None,
                         )
                     )
 
-                fks = [
-                    (frm, ref_table, ref_col)
-                    for _id, _seq, ref_table, frm, ref_col, *_rest in con.execute(
-                        f'PRAGMA foreign_key_list("{tname}")'
-                    )
-                ]
-                row_count = con.execute(f'SELECT COUNT(*) FROM "{tname}"').fetchone()[0]
+                fks = []
+                for (_id, _seq, ref_table, frm, ref_col, *_rest) in con.execute(
+                    f'PRAGMA foreign_key_list({quote_identifier(tname)})'
+                ):
+                    _check_deadline(deadline)
+                    fks.append((frm, ref_table, ref_col))
+                row_count = (
+                    con.execute(
+                        f'SELECT COUNT(*) FROM {quote_identifier(tname)}').fetchone()[0]
+                    if self.include_stats else None)
+                _check_deadline(deadline)
                 tables[tname] = TableInfo(
                     name=tname, comment=tcom, columns=tuple(cols),
                     fks=tuple(fks), row_count=row_count,
                 )
+        except sqlite3.OperationalError as exc:
+            if 'interrupted' in str(exc).lower() and time.monotonic() >= deadline:
+                raise TimeoutError('schema introspection deadline exceeded') from exc
+            raise
         finally:
             con.close()
+        _check_deadline(deadline)
         return DatabaseCatalog(db_path=self.db_path, tables=tables)
 
     @staticmethod
     def _sample_column(con: sqlite3.Connection, table: str, column: str,
-                       limit: int = 4) -> tuple[tuple[str, ...], int]:
+                       limit: int = 4, *, deadline: float | None = None) -> tuple[str, ...]:
+        if deadline is not None:
+            _check_deadline(deadline)
         rows = con.execute(
-            f'SELECT DISTINCT "{column}" FROM "{table}" '
-            f'WHERE "{column}" IS NOT NULL LIMIT {limit}'
+            f'SELECT DISTINCT {quote_identifier(column)} FROM {quote_identifier(table)} '
+            f'WHERE {quote_identifier(column)} IS NOT NULL LIMIT ?', (limit,)
         ).fetchall()
-        distinct = con.execute(
-            f'SELECT COUNT(DISTINCT "{column}") FROM "{table}"'
-        ).fetchone()[0]
+        if deadline is not None:
+            _check_deadline(deadline)
         samples = tuple(str(r[0])[:24] for r in rows[:3])
-        return samples, distinct
+        if deadline is not None:
+            _check_deadline(deadline)
+        return samples
 
 
 def render_m_schema(catalog: DatabaseCatalog,

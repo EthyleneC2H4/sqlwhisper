@@ -16,6 +16,8 @@ import time
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from .schema import readonly_uri
+
 
 class ExecutionFailure(Exception):
     def __init__(self, message: str, category: str = "execution_error"):
@@ -49,8 +51,11 @@ class ReadOnlyExecutor:
         self.timeout_s = timeout_s
 
     # ------------------------------------------------------------------ #
-    def execute(self, sql: str) -> ExecResult:
-        deadline = time.monotonic() + self.timeout_s
+    def execute(self, sql: str, parameters: tuple = (), *, timeout_s: float | None = None) -> ExecResult:
+        timeout = min(self.timeout_s, timeout_s) if timeout_s is not None else self.timeout_s
+        if timeout <= 0:
+            raise ExecutionFailure('query exceeded time budget', category='timeout')
+        deadline = time.monotonic() + timeout
 
         def progress_handler() -> int:
             if time.monotonic() > deadline:
@@ -61,13 +66,13 @@ class ReadOnlyExecutor:
             return (sqlite3.SQLITE_OK if action in _ALLOWED_ACTIONS
                     else sqlite3.SQLITE_DENY)
 
-        con = sqlite3.connect(f"file:{self.db_path}?mode=ro", uri=True)
+        con = sqlite3.connect(readonly_uri(self.db_path), uri=True, timeout=timeout)
         try:
             con.set_authorizer(authorizer)
             con.set_progress_handler(progress_handler, 10_000)
             start = time.monotonic()
             try:
-                cur = con.execute(sql)
+                cur = con.execute(sql, parameters)
                 cols = [d[0] for d in cur.description] if cur.description else []
                 fetched = cur.fetchmany(self.max_rows + 1)
             except TimeoutError as exc:

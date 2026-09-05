@@ -1,0 +1,123 @@
+{
+  "tables": {
+    "Album": {
+      "comment": "音乐专辑；通过 ArtistId 归属艺术家。",
+      "columns": {
+        "AlbumId": "专辑主键",
+        "Title": "专辑标题",
+        "ArtistId": "艺术家外键 -> Artist.ArtistId"
+      }
+    },
+    "Artist": {
+      "comment": "艺术家或乐队。",
+      "columns": {
+        "ArtistId": "艺术家主键",
+        "Name": "艺术家名称；可为空"
+      }
+    },
+    "Customer": {
+      "comment": "数字媒体商店客户；客服代表由 SupportRepId 指向 Employee。",
+      "columns": {
+        "CustomerId": "客户主键",
+        "FirstName": "名",
+        "LastName": "姓",
+        "Company": "公司；可为空",
+        "Address": "地址；可为空",
+        "City": "城市；可为空",
+        "State": "州或省；可为空",
+        "Country": "国家，使用英文值，例如 Brazil、USA；可为空",
+        "PostalCode": "邮编；可为空",
+        "Phone": "电话；可为空",
+        "Fax": "传真；可为空",
+        "Email": "电子邮件",
+        "SupportRepId": "客服代表外键 -> Employee.EmployeeId；可为空"
+      }
+    },
+    "Employee": {
+      "comment": "员工；ReportsTo 是指向 Employee 的自引用经理关系。",
+      "columns": {
+        "EmployeeId": "员工主键",
+        "LastName": "姓",
+        "FirstName": "名",
+        "Title": "职位；可为空",
+        "ReportsTo": "经理外键 -> Employee.EmployeeId；最高负责人为空",
+        "BirthDate": "出生时间戳；可为空",
+        "HireDate": "入职时间戳；可为空",
+        "Address": "地址；可为空",
+        "City": "城市；可为空",
+        "State": "州或省；可为空",
+        "Country": "国家；可为空",
+        "PostalCode": "邮编；可为空",
+        "Phone": "电话；可为空",
+        "Fax": "传真；可为空",
+        "Email": "电子邮件；可为空"
+      }
+    },
+    "Genre": {
+      "comment": "曲目流派。",
+      "columns": {
+        "GenreId": "流派主键",
+        "Name": "流派名称，例如 Rock、Jazz；可为空"
+      }
+    },
+    "Invoice": {
+      "comment": "客户购买发票；Total 是整张发票的总金额。",
+      "columns": {
+        "InvoiceId": "发票主键",
+        "CustomerId": "客户外键 -> Customer.CustomerId",
+        "InvoiceDate": "发票时间戳，可用 strftime 按年月分析",
+        "BillingAddress": "账单地址；可为空",
+        "BillingCity": "账单城市；可为空",
+        "BillingState": "账单州或省；可为空",
+        "BillingCountry": "账单国家，使用英文值；可为空",
+        "BillingPostalCode": "账单邮编；可为空",
+        "Total": "发票总金额"
+      }
+    },
+    "InvoiceLine": {
+      "comment": "发票明细；按曲目计算营收应使用 UnitPrice * Quantity。",
+      "columns": {
+        "InvoiceLineId": "发票明细主键",
+        "InvoiceId": "发票外键 -> Invoice.InvoiceId",
+        "TrackId": "曲目外键 -> Track.TrackId",
+        "UnitPrice": "成交单价",
+        "Quantity": "购买数量"
+      }
+    },
+    "MediaType": {
+      "comment": "曲目文件或媒体格式。",
+      "columns": {
+        "MediaTypeId": "媒体类型主键",
+        "Name": "媒体类型名称；可为空"
+      }
+    },
+    "Playlist": {
+      "comment": "播放列表；名称不唯一，分组时保留 PlaylistId。",
+      "columns": {
+        "PlaylistId": "播放列表主键",
+        "Name": "播放列表名称；可为空且不唯一"
+      }
+    },
+    "PlaylistTrack": {
+      "comment": "播放列表与曲目的多对多桥接表，复合主键为 PlaylistId + TrackId。",
+      "columns": {
+        "PlaylistId": "播放列表外键 -> Playlist.PlaylistId；复合主键之一",
+        "TrackId": "曲目外键 -> Track.TrackId；复合主键之一"
+      }
+    },
+    "Track": {
+      "comment": "可销售曲目；通过 Album、Genre、MediaType 连接目录维度。",
+      "columns": {
+        "TrackId": "曲目主键",
+        "Name": "曲目名称",
+        "AlbumId": "专辑外键 -> Album.AlbumId；可为空",
+        "MediaTypeId": "媒体类型外键 -> MediaType.MediaTypeId",
+        "GenreId": "流派外键 -> Genre.GenreId；可为空",
+        "Composer": "作曲者；可为空",
+        "Milliseconds": "时长，单位毫秒",
+        "Bytes": "文件大小，单位字节；可为空",
+        "UnitPrice": "目录单价"
+      }
+    }
+  }
+}

@@ -16,7 +16,8 @@ def db_file(tmp_path_factory):
 @pytest.fixture(scope="module")
 def catalog(db_file) -> DatabaseCatalog:
     root = Path(__file__).resolve().parents[1]
-    return SchemaIntrospector(db_file, root / "data" / "catalog.json").introspect()
+    return SchemaIntrospector(db_file, root / "data" / "catalog.json",
+                              sample_values=True, include_stats=True).introspect()
 
 
 def test_introspect_tables_and_columns(catalog):
@@ -78,3 +79,8 @@ def test_render_unknown_table_raises(catalog):
 def test_introspect_without_catalog(tmp_path, db_file):
     cat = SchemaIntrospector(db_file).introspect()
     assert cat.tables["customers"].columns[0].comment is None
+
+
+def test_metadata_python_loops_respect_introspection_timeout(db_file):
+    with pytest.raises(TimeoutError, match='deadline'):
+        SchemaIntrospector(db_file, timeout_s=1e-9).introspect()

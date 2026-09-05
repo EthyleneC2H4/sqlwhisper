@@ -198,6 +198,7 @@ def scenarios():
                 ("zh", zh_q, None), ("en", en_q, f"zh-{stem}")):
             record = {
                 "id": f"{lang}-{stem}", "lang": lang,
+                "scenario_id": f"ec-{stem}",
                 "difficulty": diff, "features": feats,
                 "requires_order": ordered, "question": question,
                 "gold_sql": gold, "parallel_to": parallel_to,

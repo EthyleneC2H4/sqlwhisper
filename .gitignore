@@ -11,3 +11,7 @@ data/learnings.jsonl
 eval/EVALUATION.md
 eval/results.jsonl
 data/ecommerce.db
+data/chinook/chinook.db
+data/chinook/learnings.jsonl
+eval/runs/
+.superpowers/

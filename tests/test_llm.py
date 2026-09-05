@@ -1,14 +1,18 @@
 """Unit tests for the Anthropic client wrapper (fully offline via fakes)."""
 
 import pytest
+import time
+from threading import Event
 
 from text2sql_agent.llm import (
     LLMBadJSONError,
+    LLMError,
     LLMRefusalError,
     LLMTruncatedError,
     ClaudeClient,
     UsageLedger,
 )
+from text2sql_agent.tool_protocol import ToolCall
 
 SCHEMA = {
     "type": "object",
@@ -80,6 +84,7 @@ class FakeRawClient:
         self.message = message or _FakeMessage()
         self.create_kwargs = None
         self.stream_kwargs = None
+        self.options_kwargs = None
 
     class messages:  # replaced per-instance below
         pass
@@ -98,6 +103,10 @@ class FakeRawClient:
 
         self.messages = Messages()
 
+    def with_options(self, **kwargs):
+        self.options_kwargs = kwargs
+        return self
+
 
 @pytest.fixture()
 def fake():
@@ -108,6 +117,13 @@ def fake():
 
 def _client(fake) -> ClaudeClient:
     return ClaudeClient(client=fake)
+
+
+def _tool_client(fake, transport=None) -> ClaudeClient:
+    if transport is None:
+        async def transport(kwargs):
+            return fake.messages.create(**kwargs)
+    return ClaudeClient(client=fake, tool_transport=transport)
 
 
 def test_generate_json_builds_structured_request(fake):
@@ -197,14 +213,106 @@ def test_generate_text_plain(fake):
     assert "thinking" not in fake.create_kwargs
 
 
-def test_unknown_model_cost_defaults_to_zero():
+def test_unknown_model_cost_is_not_reported_as_free():
     led = UsageLedger()
     led.record(model="unknown-model", input_tokens=10, output_tokens=10,
                cache_read_tokens=0, cache_creation_tokens=0)
-    assert led.cost_usd == 0.0
+    assert led.cost_usd is None
+    assert led.snapshot()["cost_usd"] is None
 
 
 def test_configured_fast_model_has_nonzero_cost():
     led = UsageLedger()
     led.record(model="claude-haiku-4.5", input_tokens=10, output_tokens=10)
     assert led.cost_usd == pytest.approx((10 * 1 + 10 * 5) / 1_000_000)
+
+
+def test_generate_tools_translates_tools_and_replays_anthropic_blocks(fake):
+    fake.message = _FakeMessage()
+    fake.message["content"] = [
+        _FakeBlock("thinking", "private chain"),
+        {"type": "tool_use", "id": "tool-1", "name": "get_schema", "input": {"table": "Album"}},
+        {"type": "tool_use", "id": "tool-2", "name": "submit_sql", "input": "{broken"},
+    ]
+    response = _tool_client(fake).generate_tools(
+        model="claude-haiku-4.5",
+        system="agent",
+        messages=[
+            {"role": "assistant", "content": [{"type": "tool_use", "id": "old", "name": "list_tables", "input": {}}]},
+            {"role": "tool", "tool_call_id": "old", "name": "list_tables", "content": '["Album"]'},
+            {"role": "tool", "tool_call_id": "old-2", "name": "get_schema", "content": '{"columns":[]}'},
+        ],
+        tools=[{"name": "get_schema", "description": "Inspect a table", "parameters": SCHEMA}],
+        max_tokens=777,
+        timeout_s=9,
+    )
+
+    assert response.calls == [
+        ToolCall(id="tool-1", name="get_schema", arguments={"table": "Album"}),
+        ToolCall(id="tool-2", name="submit_sql", arguments="{broken"),
+    ]
+    assert response.message["content"][0]["type"] == "thinking"
+    sent = fake.create_kwargs
+    assert sent["tools"] == [{"name": "get_schema", "description": "Inspect a table", "input_schema": SCHEMA}]
+    assert sent["messages"][1] == {
+        "role": "user",
+        "content": [
+            {"type": "tool_result", "tool_use_id": "old", "content": '["Album"]'},
+            {"type": "tool_result", "tool_use_id": "old-2", "content": '{"columns":[]}'},
+        ],
+    }
+    assert sent["timeout"] == 9
+    assert sent["max_tokens"] == 777
+
+
+def test_generate_tools_returns_empty_calls_for_text_only_response(fake):
+    fake.message = _FakeMessage(text="I need more context")
+
+    response = _tool_client(fake).generate_tools(
+        model="claude-haiku-4.5", system="agent", messages=[], tools=[]
+    )
+
+    assert response.calls == []
+    assert response.message == {
+        "role": "assistant",
+        "content": [{"type": "text", "text": "I need more context"}],
+    }
+
+
+def test_generate_tools_normalizes_provider_errors():
+    class BrokenMessages:
+        def create(self, **kwargs):
+            raise RuntimeError("model does not support tools")
+
+    raw = type("Raw", (), {"messages": BrokenMessages()})()
+    with pytest.raises(LLMError, match="does not support native tool calling"):
+        _tool_client(raw).generate_tools(
+            model="old-model", system="agent", messages=[], tools=[]
+        )
+
+
+def test_generate_tools_enforces_wall_deadline_and_cancels_transport():
+    entered = Event()
+    cancelled = Event()
+
+    async def drip_forever(kwargs):
+        import asyncio
+
+        entered.set()
+        try:
+            while True:
+                await asyncio.sleep(0.01)
+        finally:
+            cancelled.set()
+
+    client = ClaudeClient(client=object(), tool_transport=drip_forever)
+    started = time.monotonic()
+    with pytest.raises(LLMError, match="deadline exceeded"):
+        client.generate_tools(
+            model="claude-haiku-4.5", system="agent", messages=[], tools=[],
+            timeout_s=0.05,
+        )
+
+    assert time.monotonic() - started < 0.3
+    assert entered.is_set()
+    assert cancelled.is_set()

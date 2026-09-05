@@ -1,40 +1,36 @@
-"""The Text2SQL pipeline orchestrator -- a deterministic state machine.
-
-Control flow lives entirely in this module (research/04 verdict): LLM calls
-are single-stage generations; the self-correction loop is a bounded retry
-whose feedback carries the verbatim error text. No agent framework involved.
-"""
-
+"""Explicit workflow baseline over the same context and SQL service as agents."""
 from __future__ import annotations
 
 import time
+import uuid
 from dataclasses import dataclass, field
-from pathlib import Path
 
 from .config import AgentConfig
-from .executor import ExecResult, ExecutionFailure, ReadOnlyExecutor
-from .generator import GeneratedSQL, SQLGenerator
+from .context import ContextService, resolve_context
+from .executor import ExecutionFailure, ReadOnlyExecutor
+from .generator import SQLGenerator
 from .learnings import LearningStore
 from .linking import SchemaLinker
 from .llm import LLMError, QuotaExhaustedError, make_client
-from .retriever import FewShotRetriever
-from .schema import DatabaseCatalog, SchemaIntrospector, render_m_schema
-from .summarizer import (AnswerSummarizer, detect_language,
-                         local_fallback_answer)
-from .validator import ValidationError, validate_sql
+from .retriever import Example
+from .schema import SchemaIntrospector
+from .sql_service import SQLService
+from .summarizer import (AnswerSummarizer, LocalAnswerSummarizer, detect_language,
+                         local_fallback_answer, validated_answer)
+from .validator import ValidationError
 
 
 @dataclass
 class AttemptRecord:
     index: int
     sql: str | None
-    outcome: str   # success | empty_result | validation_failed | execution_failed | timeout
-    detail: str = ""
+    outcome: str
+    detail: str = ''
 
 
 @dataclass
 class PipelineResult:
-    status: str                     # success | failed
+    status: str
     question: str
     answer: str
     sql: str | None = None
@@ -47,215 +43,171 @@ class PipelineResult:
     assumptions: list[str] = field(default_factory=list)
     confidence: str | None = None
     usage_snapshot: dict = field(default_factory=dict)
-
-
-def _read_if_exists(path: Path) -> str:
-    return path.read_text(encoding="utf-8") if path.is_file() else ""
+    mode: str = 'workflow'
+    run_id: str = field(default_factory=lambda: uuid.uuid4().hex)
+    raw_sql: str | None = None
+    stop_reason: str = ''
+    trace: list[dict] = field(default_factory=list)
+    limit_applied: bool = False
 
 
 class Text2SQLPipeline:
-    """Wires context assembly -> generate -> validate -> execute -> summarize."""
-
-    def __init__(self, config: AgentConfig, client=None,
-                 introspector=None, linker=None, retriever=None,
-                 generator=None, executor=None, summarizer=None,
-                 learnings=None):
-        self.config = config
-        self.client = client                      # lazy-built when None
+    def __init__(self, config: AgentConfig, client=None, introspector=None,
+                 linker=None, retriever=None, generator=None, executor=None,
+                 summarizer=None, learnings=None):
+        self.config = config = resolve_context(config)
+        self.client = client
         self.introspector = introspector or SchemaIntrospector(
-            config.db_path, config.catalog_path)
+            config.db_path, config.catalog_path, timeout_s=config.query_timeout_s)
         self.linker = linker or SchemaLinker(config.full_schema_column_budget)
-        self._retriever = retriever               # rebuilt per-run by default
+        self._retriever = retriever
         self.generator = generator
         self.executor = executor or ReadOnlyExecutor(
-            config.db_path, max_rows=config.max_rows,
-            timeout_s=config.query_timeout_s)
+            config.db_path, max_rows=config.max_rows, timeout_s=config.query_timeout_s)
         self.summarizer = summarizer
-        self.learnings = (learnings or LearningStore(config.learnings_path)
-                          if config.enable_learning else None)
-        self._catalog: DatabaseCatalog | None = None
+        self.learnings = ((learnings or (LearningStore(config.learnings_path)
+                          if config.learnings_path else None))
+                          if config.enable_learning and not config.memory_snapshot else None)
+        self._catalog = None
 
-    # ------------------------------------------------------------ components
     def _ensure_client(self):
         if self.client is None:
             self.client = make_client(self.config)
         return self.client
 
-    def catalog(self) -> DatabaseCatalog:
+    def catalog(self):
         if self._catalog is None:
             self._catalog = self.introspector.introspect()
+        if isinstance(self.learnings, LearningStore):
+            self.learnings.database_id = self.config.database_id
+            self.learnings.schema_fingerprint = self._catalog.schema_fingerprint()
         return self._catalog
 
-    def build_retriever(self) -> FewShotRetriever:
-        if self._retriever is not None:
-            return self._retriever
-        paths = [self.config.few_shot_path]
-        if (self.config.enable_learning
-                and self.config.learnings_path.is_file()):
-            paths.append(self.config.learnings_path)
-        return FewShotRetriever(paths)
+    def _context(self):
+        return ContextService(self.config, catalog=self.catalog(),
+                              linker=self.linker, retriever=self._retriever)
 
-    def _generator(self) -> SQLGenerator:
+    def build_retriever(self):
+        return self._context().build_retriever()
+
+    def _generator(self):
         if self.generator is None:
             self.generator = SQLGenerator(self._ensure_client(), self.config)
         return self.generator
 
     def _summarizer(self):
         if self.summarizer is None:
-            self.summarizer = AnswerSummarizer(self._ensure_client(), self.config)
+            self.summarizer = (AnswerSummarizer(self._ensure_client(), self.config)
+                               if self.config.summary_mode == 'llm'
+                               else LocalAnswerSummarizer(self.config))
         return self.summarizer
 
     def _usage_snapshot(self) -> dict:
-        usage = getattr(self.client, "usage", None)
-        return usage.snapshot() if usage is not None and hasattr(usage, "snapshot") else {}
+        usage = getattr(self.client, 'usage', None)
+        return usage.snapshot() if usage is not None and hasattr(usage, 'snapshot') else {}
 
-    # ------------------------------------------------------------------ run
     def run(self, question: str, *, execute: bool = True) -> PipelineResult:
-        cfg = self.config
-        start = time.monotonic()
-
+        cfg, start = self.config, time.monotonic()
+        self._catalog = None  # refresh metadata and memory scope on each question
         catalog = self.catalog()
-        linked = sorted(self.linker.select_tables(question, catalog))
-        schema_text = render_m_schema(catalog, tables=linked)
-        examples = self.build_retriever().retrieve(question, k=cfg.few_shot_k)
-        glossary = _read_if_exists(cfg.glossary_path)
-        language_hint = detect_language(question)
-
-        attempts: list[AttemptRecord] = []
-        last_sql: str | None = None
-        feedback_category: str | None = None
-        feedback_detail = ""
-
-        result = PipelineResult(status="failed", question=question, answer="")
-        final_gen: GeneratedSQL | None = None
-        final_exec: ExecResult | None = None
-
-        for attempt_no in range(1, cfg.max_total_attempts + 1):
+        context = self._context().search(question)
+        result = PipelineResult(status='failed', question=question, answer='')
+        result.trace.append({'event':'context', 'tables':context['tables'],
+                             'sources':context['sources'], 'omitted_tables':context['omitted_tables']})
+        service = SQLService(cfg, catalog, self.executor)
+        generation_context = dict(question=question, schema_text=context['schema'],
+                                  examples=[Example(**e) for e in context['examples']],
+                                  glossary=context['glossary'], language_hint=detect_language(question))
+        if context.get('directory'):
+            generation_context['schema_text'] += '\nTable directory: ' + str(context['directory']['tables'])
+        feedback_category, feedback_detail = None, ''
+        for index in range(1, cfg.max_total_attempts + 1):
+            t0 = time.monotonic()
+            before = self._usage_snapshot()
             try:
-                if attempt_no == 1:
-                    gen = self._generator().generate(
-                        question=question, schema_text=schema_text,
-                        examples=examples, glossary=glossary,
-                        language_hint=language_hint)
-                else:
-                    gen = self._generator().generate_repair(
-                        question=question, schema_text=schema_text,
-                        examples=examples, glossary=glossary,
-                        language_hint=language_hint, previous_sql=last_sql or "",
-                        error_category=feedback_category or "execution_error",
-                        error_detail=feedback_detail)
+                gen = (self._generator().generate(**generation_context) if index == 1 else
+                       self._generator().generate_repair(**generation_context,
+                           previous_sql=result.raw_sql or '',
+                           error_category=feedback_category or 'execution_error',
+                           error_detail=feedback_detail))
             except QuotaExhaustedError:
                 raise
             except LLMError as exc:
-                # gateway down / bad JSON / refusal: burn an attempt and
-                # feed back instead of crashing the whole question
-                attempts.append(AttemptRecord(attempt_no, None, "llm_error",
-                                              str(exc)[:300]))
-                feedback_category = "response_error"
-                feedback_detail = (f"Previous response was unusable "
-                                   f"({type(exc).__name__}): {exc}")
+                result.attempts.append(AttemptRecord(index, None, 'llm_error', str(exc)[:300]))
+                feedback_category, feedback_detail = 'response_error', str(exc)
                 continue
-            last_sql = gen.sql
-
-            # ---- static validation --------------------------------------
+            finally:
+                after = self._usage_snapshot()
+                result.trace.append({'event':'model', 'elapsed_ms':int((time.monotonic()-t0)*1000),
+                                     'usage':usage_delta(before, after)})
+            result.raw_sql = gen.sql
+            t0 = time.monotonic()
             try:
-                parsed = validate_sql(gen.sql, catalog, always_limit=cfg.always_limit,
-                                      max_rows=cfg.max_rows)
-            except ValidationError as exc:
-                attempts.append(AttemptRecord(attempt_no, gen.sql,
-                                              "validation_failed", str(exc)))
-                feedback_category, feedback_detail = "validation_error", str(exc)
-                continue
-
-            if not execute:
-                # --no-execute debug mode: validated SQL only, no side effects
-                attempts.append(AttemptRecord(attempt_no, parsed.sql,
-                                              "success", "execution skipped"))
-                answer = (f"SQL 已生成并通过静态校验（未执行）：\n{parsed.sql}"
-                          if language_hint == "zh" else
-                          f"SQL generated and statically validated "
-                          f"(not executed):\n{parsed.sql}")
-                return PipelineResult(
-                    status="success", question=question, answer=answer,
-                    sql=parsed.sql, attempts=attempts,
-                    total_attempts=attempt_no,
-                    elapsed_s=round(time.monotonic() - start, 3),
-                    assumptions=list(gen.assumptions),
-                    confidence=gen.confidence,
-                    usage_snapshot=self._usage_snapshot(),
-                )
-
-            # ---- sandboxed execution -------------------------------------
-            try:
-                exec_result = self.executor.execute(parsed.sql)
-            except ExecutionFailure as exc:
-                outcome = ("timeout" if exc.category == "timeout"
-                           else "execution_failed")
-                attempts.append(AttemptRecord(attempt_no, parsed.sql, outcome, str(exc)))
-                feedback_category = ("timeout" if exc.category == "timeout"
-                                     else "execution_error")
+                submitted = service.submit(gen.sql, execute=execute)
+            except (ValidationError, ExecutionFailure) as exc:
+                if isinstance(exc, ValidationError):
+                    outcome, feedback_category = 'validation_failed', 'validation_error'
+                else:
+                    outcome = 'timeout' if exc.category == 'timeout' else 'execution_failed'
+                    feedback_category = exc.category
                 feedback_detail = str(exc)
+                result.attempts.append(AttemptRecord(index, gen.sql, outcome, feedback_detail))
+                result.trace.append({'event':'tool','tool':'submit_sql', 'arguments':{'sql':gen.sql},
+                                     'outcome':outcome, 'detail':feedback_detail,
+                                     'elapsed_ms':int((time.monotonic()-t0)*1000)})
                 continue
-
-            # ---- success policy -------------------------------------------
-            repair_worthy_empty = (
-                exec_result.empty and cfg.repair_on_empty_result
-                and gen.confidence != "high"
-                and attempt_no < cfg.max_total_attempts
-            )
-            if repair_worthy_empty:
-                attempts.append(AttemptRecord(attempt_no, parsed.sql,
-                                              "empty_result",
-                                              "0 rows returned"))
-                feedback_category, feedback_detail = (
-                    "empty_result",
-                    f"The query returned 0 rows (row count checked). "
-                    f"Confidence reported: {gen.confidence}.")
+            result.sql, result.limit_applied = submitted.sql, submitted.limit_applied
+            execution = submitted.execution
+            result.trace.append({'event':'tool', 'tool':'submit_sql', 'arguments':{'sql':gen.sql},
+                                 'tables':submitted.tables, 'outcome':'success',
+                                 'elapsed_ms':int((time.monotonic()-t0)*1000)})
+            if (execution is not None and execution.empty and cfg.repair_on_empty_result
+                    and gen.confidence != 'high' and index < cfg.max_total_attempts):
+                result.attempts.append(AttemptRecord(index, submitted.sql, 'empty_result', '0 rows returned'))
+                feedback_category, feedback_detail = 'empty_result', 'The query returned 0 rows.'
                 continue
-
-            outcome = "empty_result" if exec_result.empty else "success"
-            attempts.append(AttemptRecord(attempt_no, parsed.sql, outcome))
-            final_gen, final_exec = gen, exec_result
-
+            result.attempts.append(AttemptRecord(index, submitted.sql,
+                                   'empty_result' if execution and execution.empty else 'success'))
+            result.status = 'success'
+            result.stop_reason = 'finished' if execute else 'validated_only'
+            result.assumptions, result.confidence = list(gen.assumptions), gen.confidence
+            if execution is None:
+                result.answer = validated_answer(question, submitted.sql)
+            else:
+                result.columns, result.rows = execution.columns, execution.rows
+                result.truncated = execution.truncated
+                if self.learnings is not None:
+                    self.learnings.record_success(question, gen.sql)
+                summary_start, before_summary = time.monotonic(), self._usage_snapshot()
+                try:
+                    result.answer = self._summarizer().summarize(
+                        question=question, exec_result=execution, sql=submitted.sql)
+                except QuotaExhaustedError:
+                    raise
+                except LLMError:
+                    result.answer = local_fallback_answer(execution, lang=detect_language(question))
+                finally:
+                    summary_usage = usage_delta(before_summary, self._usage_snapshot())
+                    if summary_usage.get('calls', 0):
+                        result.trace.append({'event':'model', 'stage':'summary',
+                            'elapsed_ms':int((time.monotonic()-summary_start)*1000),
+                            'usage':summary_usage})
+            break
+        else:
+            result.stop_reason = 'attempt_budget'
+            result.sql = result.raw_sql
+            result.answer = (f'未能生成可执行查询。最后错误：{feedback_detail[:300]}'
+                             if detect_language(question) == 'zh' else
+                             f'Failed to produce an executable query. Last error: {feedback_detail[:300]}')
             if self.learnings is not None:
-                self.learnings.record_success(question, parsed.sql)
-            try:
-                answer = self._summarizer().summarize(
-                    question=question, exec_result=exec_result, sql=parsed.sql)
-            except QuotaExhaustedError:
-                raise
-            except LLMError:
-                # the SQL already ran; a flaky polishing call must never
-                # turn a successful execution into a crashed question
-                answer = local_fallback_answer(exec_result,
-                                               lang=language_hint)
-            return PipelineResult(
-                status="success", question=question, answer=answer,
-                sql=parsed.sql, columns=exec_result.columns,
-                rows=exec_result.rows, truncated=exec_result.truncated,
-                attempts=attempts, total_attempts=attempt_no,
-                elapsed_s=round(time.monotonic() - start, 3),
-                assumptions=list(final_gen.assumptions),
-                confidence=final_gen.confidence,
-                usage_snapshot=self._usage_snapshot(),
-            )
-
-        # ---- exhausted ----------------------------------------------------
-        if self.learnings is not None:
-            self.learnings.record_failure(
-                question, last_sql, feedback_category or "unknown")
-        trace = "; ".join(f"#{a.index} {a.outcome}" for a in attempts)
-        result.status = "failed"
-        result.answer = (
-            f"未能生成可执行的查询（共尝试 {len(attempts)} 次：{trace}）。"
-            f"最后一次错误：{feedback_detail[:300]}"
-            if detect_language(question) == "zh" else
-            f"Failed to produce an executable query after {len(attempts)} "
-            f"attempts ({trace}). Last error: {feedback_detail[:300]}"
-        )
-        result.sql = last_sql
-        result.attempts = attempts
-        result.total_attempts = len(attempts)
+                self.learnings.record_failure(question, result.raw_sql, feedback_category or 'unknown')
+        result.total_attempts = len(result.attempts)
         result.elapsed_s = round(time.monotonic() - start, 3)
         result.usage_snapshot = self._usage_snapshot()
         return result
+
+
+def usage_delta(before: dict, after: dict) -> dict:
+    return {key: (None if value is None or before.get(key, 0) is None
+                  else value - before.get(key, 0))
+            for key, value in after.items() if value is None or isinstance(value, (int, float))}

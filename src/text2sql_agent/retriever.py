@@ -9,11 +9,32 @@ from __future__ import annotations
 import json
 import math
 import re
+import time
 from collections import Counter, defaultdict
 from dataclasses import dataclass
 from pathlib import Path
 
 from .linking import tokenize
+
+MAX_FEW_SHOT_BYTES = 1024 * 1024
+
+
+def _check_deadline(deadline: float | None) -> None:
+    if deadline is not None and time.monotonic() >= deadline:
+        raise TimeoutError('few-shot retrieval deadline exceeded')
+
+
+def _read_bounded_text(path: Path, max_bytes: int,
+                       deadline: float | None) -> str:
+    _check_deadline(deadline)
+    with path.open('rb') as stream:
+        raw = stream.read(max_bytes + 1)
+    _check_deadline(deadline)
+    if len(raw) > max_bytes:
+        raise ValueError(f'few-shot sidecar exceeds {max_bytes} bytes: {path}')
+    text = raw.decode('utf-8')
+    _check_deadline(deadline)
+    return text
 
 
 @dataclass(frozen=True)
@@ -49,17 +70,21 @@ class BM25Index:
         df = self._df.get(term, 0)
         return math.log(1 + (n - df + 0.5) / (df + 0.5))
 
-    def search(self, query_tokens: list[str], k: int) -> list[tuple[int, float]]:
+    def search(self, query_tokens: list[str], k: int, *,
+               deadline: float | None = None) -> list[tuple[int, float]]:
+        _check_deadline(deadline)
         if not self._docs or not query_tokens:
             return []
         n = len(self._docs)
         avgdl = sum(sum(d.values()) for d in self._docs) / n
         scores: dict[int, float] = defaultdict(float)
         for term in dict.fromkeys(query_tokens):
+            _check_deadline(deadline)
             idf = self._idf(term)
             if idf <= 0:
                 continue
             for did, tf in enumerate(self._docs):
+                _check_deadline(deadline)
                 f = tf.get(term, 0)
                 if not f:
                     continue
@@ -67,18 +92,26 @@ class BM25Index:
                 scores[did] += idf * f * (self.k1 + 1) / (
                     f + self.k1 * (1 - self.b + self.b * dl / avgdl)
                 )
+        _check_deadline(deadline)
         return sorted(scores.items(), key=lambda x: (-x[1], x[0]))[:k]
 
 
 class FewShotRetriever:
-    def __init__(self, paths: list[Path] | tuple[Path, ...]):
+    def __init__(self, paths: list[Path] | tuple[Path, ...], *,
+                 approved_examples: list[Example] | None = None,
+                 deadline: float | None = None,
+                 max_file_bytes: int = MAX_FEW_SHOT_BYTES):
+        _check_deadline(deadline)
         seed_examples: list[Example] = []
         learned_examples: list[Example] = []
         for path in paths:
+            _check_deadline(deadline)
             path = Path(path)
             if not path.is_file():
                 raise FileNotFoundError(path)
-            for line in path.read_text(encoding="utf-8").splitlines():
+            text = _read_bounded_text(path, max_file_bytes, deadline)
+            for line in text.splitlines():
+                _check_deadline(deadline)
                 line = line.strip()
                 if not line:
                     continue
@@ -93,24 +126,27 @@ class FewShotRetriever:
                 if (not isinstance(question, str) or not question.strip()
                         or not isinstance(sql, str) or not sql.strip()):
                     continue
-                if "ok" in row:
-                    if row["ok"] is True:
-                        learned_examples.append(Example(question, sql, "learned"))
+                # Raw outcome files are never trusted as seed corpora. Reviewed
+                # memory enters through LearningStore's scope-filtered examples.
+                if "ok" in row or "review_status" in row or row.get("source") == "learned":
                     continue
                 source = row.get("source", "seed")
                 if not isinstance(source, str):
                     continue
                 seed_examples.append(Example(question, sql, source))
 
+        learned_examples = list(approved_examples or [])
         examples: list[Example] = []
         seen_questions: set[str] = set()
         for ex in seed_examples:
+            _check_deadline(deadline)
             norm = _normalize(ex.question)
             if norm in seen_questions:
                 continue
             seen_questions.add(norm)
             examples.append(ex)
-        for ex in reversed(learned_examples[-500:]):
+        for ex in learned_examples[:500]:
+            _check_deadline(deadline)
             norm = _normalize(ex.question)
             if norm in seen_questions:
                 continue
@@ -121,18 +157,27 @@ class FewShotRetriever:
         self._index = BM25Index()
         self._doc_to_example: dict[int, int] = {}
         for i, ex in enumerate(examples):
+            _check_deadline(deadline)
             doc_id = self._index.add(tokenize(ex.question))
             self._doc_to_example[doc_id] = i
+        _check_deadline(deadline)
 
-    def retrieve(self, question: str, k: int = 3) -> list[Example]:
+    def retrieve(self, question: str, k: int = 3, *,
+                 deadline: float | None = None) -> list[Example]:
+        _check_deadline(deadline)
+        if k <= 0:
+            return []
         asked_norm = _normalize(question)
-        hits = self._index.search(tokenize(question), k + len(self._examples))
+        hits = self._index.search(tokenize(question), k + len(self._examples),
+                                  deadline=deadline)
         out: list[Example] = []
         for _did, _score in hits:
+            _check_deadline(deadline)
             ex = self._examples[self._doc_to_example[_did]]
             if _normalize(ex.question) == asked_norm:
                 continue  # the question itself is never its own example
             out.append(ex)
             if len(out) >= k:
                 break
+        _check_deadline(deadline)
         return out

@@ -4,9 +4,12 @@ duck-typed surface so pipeline/generator/summarizer need zero changes."""
 import pytest
 
 from text2sql_agent.config import AgentConfig
-from text2sql_agent.llm import (LLMRefusalError, LLMTruncatedError,
+from text2sql_agent.llm import (LLMError, LLMRefusalError, LLMTruncatedError,
                                 OpenCodeClient, QuotaExhaustedError,
                                 RATE_LIMIT_DELAYS, make_client)
+from text2sql_agent.tool_protocol import ToolCall
+
+SCHEMA = {"type": "object", "properties": {"query": {"type": "string"}}}
 
 
 class FakeCompletions:
@@ -20,9 +23,41 @@ class FakeCompletions:
 
 
 class FakeMsg:
-    def __init__(self, content, refusal=None):
+    def __init__(self, content, refusal=None, tool_calls=None, **extra):
         self.content = content
         self.refusal = refusal
+        self.tool_calls = tool_calls
+        self.role = "assistant"
+        for key, value in extra.items():
+            setattr(self, key, value)
+
+    def model_dump(self, *, exclude_none=False):
+        result = vars(self).copy()
+        if exclude_none:
+            result = {key: value for key, value in result.items() if value is not None}
+        calls = result.get("tool_calls")
+        if calls is not None:
+            result["tool_calls"] = [call.model_dump(exclude_none=exclude_none) for call in calls]
+        return result
+
+
+class FakeFunction:
+    def __init__(self, name, arguments):
+        self.name = name
+        self.arguments = arguments
+
+    def model_dump(self, *, exclude_none=False):
+        return {"name": self.name, "arguments": self.arguments}
+
+
+class FakeToolCall:
+    def __init__(self, id_, name, arguments):
+        self.id = id_
+        self.type = "function"
+        self.function = FakeFunction(name, arguments)
+
+    def model_dump(self, *, exclude_none=False):
+        return {"id": self.id, "type": self.type, "function": self.function.model_dump()}
 
 
 class FakeChoice:
@@ -52,8 +87,17 @@ def mkzen():
     def _make(*responses):
         completions = FakeCompletions(list(responses))
         client = OpenCodeClient(client=object())     # bypass real SDK
-        client._client = type("C", (), {
+        raw = type("C", (), {
             "chat": type("Chat", (), {"completions": completions})()})()
+        raw.options_kwargs = None
+        def with_options(**kwargs):
+            raw.options_kwargs = kwargs
+            return raw
+        raw.with_options = with_options
+        client._client = raw
+        async def tool_transport(kwargs):
+            return completions.create(**kwargs)
+        client._tool_transport = tool_transport
         return client
     return _make
 
@@ -73,9 +117,9 @@ def test_generate_json_parses_and_records_usage(zen):
     assert zen.usage.calls == 1
 
 
-def test_free_model_cost_is_zero(zen):
+def test_unpriced_free_model_cost_is_unknown(zen):
     zen.generate_json(model="whatever-free", system="s", messages=[])
-    assert zen.usage.cost_usd == 0.0
+    assert zen.usage.cost_usd is None
 
 
 def test_fenced_json_stripped(mkzen):
@@ -239,3 +283,103 @@ def test_free_usage_limit_fails_fast_without_retries(mkzen, monkeypatch):
         zen.generate_json(model="m", system="s", messages=[])
     assert limited.calls == 1
     assert sleeps == []                      # zero backoff waits
+
+
+def test_generate_tools_uses_openai_functions_and_preserves_replay_message(mkzen):
+    msg = FakeMsg(
+        None,
+        tool_calls=[
+            FakeToolCall("call-1", "search_context", '{"query":"albums"}'),
+            FakeToolCall("call-2", "submit_sql", "{bad"),
+        ],
+        reasoning_content="opaque replay token",
+    )
+    zen = mkzen(_resp())
+    zen._client.chat.completions.responses = [
+        type("R", (), {"choices": [FakeChoice(msg)], "usage": FakeUsage(20, 8)})()
+    ]
+
+    response = zen.generate_tools(
+        model="zen-agent",
+        system="agent",
+        messages=[
+            {"role": "assistant", "content": None, "tool_calls": [{"id": "old", "type": "function", "function": {"name": "list_tables", "arguments": "{}"}}]},
+            {"role": "tool", "tool_call_id": "old", "name": "list_tables", "content": '[]'},
+        ],
+        tools=[{"name": "search_context", "description": "Search", "parameters": SCHEMA}],
+        max_tokens=333,
+        timeout_s=11,
+    )
+
+    assert response.calls == [
+        ToolCall(id="call-1", name="search_context", arguments={"query": "albums"}),
+        ToolCall(id="call-2", name="submit_sql", arguments="{bad"),
+    ]
+    assert response.message["reasoning_content"] == "opaque replay token"
+    sent = zen._client.chat.completions.kwargs_log[-1]
+    assert sent["messages"][1]["role"] == "assistant"
+    assert sent["messages"][2] == {"role": "tool", "tool_call_id": "old", "name": "list_tables", "content": "[]"}
+    assert sent["tools"] == [{"type": "function", "function": {"name": "search_context", "description": "Search", "parameters": SCHEMA}}]
+    assert sent["max_tokens"] == 333
+    assert sent["timeout"] == 11
+    assert zen.usage.input_tokens == 20
+    assert zen.usage.output_tokens == 8
+
+
+def test_generate_tools_returns_no_calls_for_plain_assistant_message(mkzen):
+    zen = mkzen(_resp(content="No tool needed"))
+
+    response = zen.generate_tools(model="m", system="s", messages=[], tools=[])
+
+    assert response.calls == []
+    assert response.message["content"] == "No tool needed"
+
+
+def test_generate_tools_normalizes_unsupported_model_error(mkzen):
+    zen = mkzen()
+
+    class Unsupported:
+        def create(self, **kwargs):
+            raise RuntimeError("tools are not supported by this model")
+
+    zen._client = type("C", (), {"chat": type("Chat", (), {"completions": Unsupported()})()})()
+    async def unsupported_transport(kwargs):
+        return Unsupported().create(**kwargs)
+    zen._tool_transport = unsupported_transport
+    with pytest.raises(LLMError, match="does not support native tool calling"):
+        zen.generate_tools(model="m", system="s", messages=[], tools=[])
+
+
+def test_generate_tools_maps_rate_limit_to_quota_without_retry(mkzen):
+    zen = mkzen()
+
+    class Limited:
+        calls = 0
+
+        def create(self, **kwargs):
+            self.calls += 1
+            raise RuntimeError("Error code: 429 - rate limit exceeded")
+
+    limited = Limited()
+    zen._client = type("C", (), {"chat": type("Chat", (), {"completions": limited})()})()
+    async def limited_transport(kwargs):
+        return limited.create(**kwargs)
+    zen._tool_transport = limited_transport
+    with pytest.raises(QuotaExhaustedError, match="quota exhausted"):
+        zen.generate_tools(model="m", system="s", messages=[], tools=[])
+    assert limited.calls == 1
+
+
+def test_generate_tools_records_usage_before_rejecting_null_message(mkzen):
+    response = type("R", (), {
+        "choices": [FakeChoice(None)],
+        "usage": FakeUsage(17, 4),
+    })()
+    zen = mkzen(response)
+
+    with pytest.raises(LLMError, match="no assistant message"):
+        zen.generate_tools(model="m", system="s", messages=[], tools=[])
+
+    assert zen.usage.calls == 1
+    assert zen.usage.input_tokens == 17
+    assert zen.usage.output_tokens == 4

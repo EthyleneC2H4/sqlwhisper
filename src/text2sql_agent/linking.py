@@ -7,6 +7,8 @@ CJK coverage comes from character bigrams -- no external tokenizer dependency.
 from __future__ import annotations
 
 import re
+from collections import deque
+from itertools import combinations
 
 from .schema import DatabaseCatalog
 
@@ -77,24 +79,25 @@ class SchemaLinker:
             return catalog.table_names()
 
         scores = score_tables(question, catalog)
-        picked = {t for t, s in scores.items() if s > 0}
-
-        # One-hop FK neighbour closure so joins stay renderable.
-        frontier = set(picked)
-        while frontier:
-            t = frontier.pop()
-            for _col, ref_table, _ref_c in catalog.tables[t].fks:
-                if ref_table in catalog.tables and ref_table not in picked:
-                    picked.add(ref_table)
-                    frontier.add(ref_table)
-            for other_name, other in catalog.tables.items():
-                if other_name not in picked:
-                    for _c, ref_t, _rc in other.fks:
-                        if ref_t == t:
-                            picked.add(other_name)
-                            frontier.add(other_name)
-                            break
-
-        if not picked:
-            return catalog.table_names()
+        seeds = sorted((t for t, s in scores.items() if s > 0),
+                       key=lambda t: (-scores[t], t))[:3]
+        picked = set(seeds)
+        graph = {t: set() for t in catalog.tables}
+        for name, table in catalog.tables.items():
+            for _, ref, _ in table.fks:
+                if ref in graph:
+                    graph[name].add(ref)
+                    graph[ref].add(name)
+        # Only paths needed to connect relevant seeds, not the entire component.
+        for source, target in combinations(seeds, 2):
+            frontier = deque([(source, [source])])
+            seen = {source}
+            while frontier:
+                node, path = frontier.popleft()
+                if node == target:
+                    picked.update(path)
+                    break
+                for neighbour in sorted(graph[node] - seen):
+                    seen.add(neighbour)
+                    frontier.append((neighbour, path + [neighbour]))
         return picked

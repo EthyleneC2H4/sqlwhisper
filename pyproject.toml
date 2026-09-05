@@ -1,7 +1,7 @@
 [project]
 name = "sqlwhisper"
 version = "0.1.0"
-description = "SQLite Text-to-SQL learning project with schema linking, validation, sandboxed execution, and bounded self-repair"
+description = "SQLite Text-to-SQL learning lab: workflow, native tools and optional LangGraph with reviewed memory and reproducible evaluation"
 requires-python = ">=3.10"
 license = { text = "MIT" }
 dependencies = [
@@ -14,6 +14,11 @@ dependencies = [
 [project.scripts]
 sqlwhisper = "text2sql_agent.cli:main"
 text2sql = "text2sql_agent.cli:main"          # legacy alias
+
+[project.optional-dependencies]
+langgraph = [
+    "langgraph>=1.0,<2",
+]
 
 [dependency-groups]
 dev = [

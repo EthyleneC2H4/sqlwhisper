@@ -52,10 +52,15 @@ class AgentConfig(BaseModel):
 
     # Artifact paths
     db_path: Path = Path("data/ecommerce.db")
-    catalog_path: Path = Path("data/catalog.json")
-    glossary_path: Path = Path("data/glossary.md")
-    few_shot_path: Path = Path("data/few_shot.jsonl")
-    learnings_path: Path = Path("data/learnings.jsonl")
+    catalog_path: Path | None = Path("data/catalog.json")
+    glossary_path: Path | None = Path("data/glossary.md")
+    few_shot_path: Path | None = Path("data/few_shot.jsonl")
+    # Evaluation-only immutable copy; context manifests never overwrite it.
+    few_shot_snapshot: Path | None = None
+    learnings_path: Path | None = Path("data/learnings.jsonl")
+    context_path: Path | None = None
+    database_id: str = "ecommerce"
+    memory_snapshot: Path | None = None
 
     # Backend selection: "anthropic" (default) or "opencode" (OpenAI-
     # compatible free-tier gateway; key in OPENCODE_API_KEY).
@@ -68,20 +73,28 @@ class AgentConfig(BaseModel):
     max_gen_tokens: int = Field(default=16384, ge=1024)
     max_summary_tokens: int = 2048
 
-    # Self-correction loop (research consensus: >3 attempts causes over-correction)
+    # Learning-project defaults, to be measured rather than universal optima.
     max_total_attempts: int = Field(default=3, ge=1)
     repair_on_empty_result: bool = True
 
     # Execution safety
-    query_timeout_s: float = 30.0
+    query_timeout_s: float = Field(default=30.0, gt=0)
     max_rows: int = Field(default=200, ge=1)
     always_limit: bool = True
 
     # Context assembly
-    few_shot_k: int = 3
+    few_shot_k: int = Field(default=3, ge=0)
     full_schema_column_budget: int = 50  # at or below this, inject the whole schema
     enable_thinking: bool = True
     enable_learning: bool = True
+    enable_value_search: bool = True
+    schema_char_budget: int = Field(default=12000, ge=64)
+    summary_mode: Literal["local", "llm"] = "local"
+    max_model_calls: int = Field(default=8, ge=1)
+    max_tool_calls: int = Field(default=12, ge=1)
+    max_sql_submissions: int = Field(default=3, ge=1)
+    agent_timeout_s: float = Field(default=120.0, gt=0)
+    agent_max_tokens: int = Field(default=2048, ge=128)
 
     @classmethod
     def from_env(cls, env: Mapping[str, str] | None = None) -> AgentConfig:
@@ -94,6 +107,8 @@ class AgentConfig(BaseModel):
             "TEXT2SQL_MAIN_MODEL": "main_model",
             "TEXT2SQL_FAST_MODEL": "fast_model",
             "TEXT2SQL_DB_PATH": "db_path",
+            "TEXT2SQL_CONTEXT_PATH": "context_path",
+            "TEXT2SQL_DATABASE_ID": "database_id",
             "TEXT2SQL_CATALOG_PATH": "catalog_path",
             "TEXT2SQL_GLOSSARY_PATH": "glossary_path",
             "TEXT2SQL_FEWSHOT_PATH": "few_shot_path",
@@ -104,6 +119,13 @@ class AgentConfig(BaseModel):
             "TEXT2SQL_QUERY_TIMEOUT_S": ("query_timeout_s", float),
             "TEXT2SQL_FEW_SHOT_K": ("few_shot_k", int),
             "TEXT2SQL_ENABLE_LEARNING": ("enable_learning", _parse_bool),
+            "TEXT2SQL_ENABLE_VALUE_SEARCH": ("enable_value_search", _parse_bool),
+            "TEXT2SQL_SUMMARY_MODE": "summary_mode",
+            "TEXT2SQL_MAX_MODEL_CALLS": ("max_model_calls", int),
+            "TEXT2SQL_MAX_TOOL_CALLS": ("max_tool_calls", int),
+            "TEXT2SQL_MAX_SQL_SUBMISSIONS": ("max_sql_submissions", int),
+            "TEXT2SQL_AGENT_TIMEOUT_S": ("agent_timeout_s", float),
+            "TEXT2SQL_SCHEMA_CHAR_BUDGET": ("schema_char_budget", int),
         }
         for var, field in mapping.items():
             raw = src.get(var)
