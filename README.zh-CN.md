@@ -1,23 +1,20 @@
-<div align="center">
+# sqlwhisper
 
-# 🗣️ sqlwhisper 💾
+[English](README.md) · **简体中文** · [MIT](LICENSE)
 
-**把数据"低语"出来。**
+将自然语言问题转换为 SQLite 只读查询。Python 工作流依次检索表结构、生成 SQL、检查标识符、执行查询，再根据返回行作答。
 
-SQLite Text-to-SQL 学习项目——自然语言进，经过校验的只读 SQL 与自然语言答案出。
-手写工作流，零 agent 框架，完整控制流便于阅读和调试。
+## 一个可以核对的例子
 
-[English](./README.md) | 简体中文
+**问题**　VIP 或 PLUS 客户一共有多少位？
 
-![Python](https://img.shields.io/badge/python-3.10%2B-blue)
-![Tests](https://img.shields.io/badge/tests-passing-brightgreen)
-![License](https://img.shields.io/badge/license-MIT-green)
-![Framework](https://img.shields.io/badge/agent%20framework-none-orange)
-![Dialect](https://img.shields.io/badge/dialect-SQLite-lightgrey)
+```sql
+SELECT COUNT(*) FROM customers WHERE segment IN ('vip', 'plus')
+```
 
-</div>
+**返回行**　`(82,)`，即 82 位客户。这是[样例题库](eval/questions.jsonl)的参考查询在[内置电商数据库](src/text2sql_agent/sample_db.py)上的实际结果，随机种子为 42。其他数据库需要匹配的表结构和业务词表。
 
----
+运行 `uv run sqlwhisper init-db` 建库，再用 `uv run sqlwhisper eval --dry-run` 离线检查参考 SQL。此步骤不调用模型。
 
 ## 为什么是 sqlwhisper？
 

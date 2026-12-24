@@ -1,24 +1,20 @@
-<div align="center">
+# sqlwhisper
 
-# 🗣️ sqlwhisper 💾
+**English** · [简体中文](README.zh-CN.md) · [MIT](LICENSE)
 
-**Whisper your data into existence.**
+Translate natural language into read-only SQLite queries. The Python workflow retrieves the schema, generates SQL, checks identifiers, executes the query and answers from the returned rows.
 
-A SQLite Text-to-SQL learning project — natural language in, validated
-read-only SQL and a natural-language answer out. Hand-written workflow,
-zero agent framework, with the full control flow kept easy to inspect.
+## A query you can check
 
-[English](./README.md) | [简体中文](./README.zh-CN.md)
+**Question**　How many customers are VIP or PLUS members?
 
-![Python](https://img.shields.io/badge/python-3.10%2B-blue)
-![Tests](https://img.shields.io/badge/tests-passing-brightgreen)
-![License](https://img.shields.io/badge/license-MIT-green)
-![Framework](https://img.shields.io/badge/agent%20framework-none-orange)
-![Dialect](https://img.shields.io/badge/dialect-SQLite-lightgrey)
+```sql
+SELECT COUNT(*) FROM customers WHERE segment IN ('vip', 'plus')
+```
 
-</div>
+**Result**　`(82,)`, or 82 customers. This is the measured result of the [reference query](eval/questions.jsonl) on the [bundled e-commerce database](src/text2sql_agent/sample_db.py) with seed 42. Other databases require a matching schema and glossary.
 
----
+Run `uv run sqlwhisper init-db` followed by `uv run sqlwhisper eval --dry-run` to check the reference queries offline without a model call.
 
 ## Why sqlwhisper?
 
